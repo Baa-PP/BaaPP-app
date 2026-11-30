@@ -66,16 +66,5 @@ class OfflineSyncWorker(
                 buildWorkRequest(),
             )
         }
-
-        /**
-         * Reemplaza cualquier trabajo pendiente para ejecutar el lote en cuanto haya conexión.
-         */
-        fun enqueueImmediate(context: Context) {
-            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
-                UNIQUE_NAME,
-                ExistingWorkPolicy.REPLACE,
-                buildWorkRequest(),
-            )
-        }
     }
 }

@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agrotech.oviapp.android.ui.theme.FieldPalette
+import com.agrotech.oviapp.android.ui.theme.SexIdentity
 import com.agrotech.oviapp.animals.domain.model.EweInventoryItem
 import com.agrotech.oviapp.animals.domain.model.InventoryTab
 import com.agrotech.oviapp.animals.domain.model.LambInventoryItem
@@ -71,13 +73,6 @@ import com.agrotech.oviapp.domain.model.ReproductiveStatus
 import com.agrotech.oviapp.domain.model.Sex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
-
-private val BaappPrimaryGreen = Color(FieldPalette.PASTURE)
-private val BaappSoftGreen = Color(0xFFE8F5E9)
-private val BaappFemalePink = Color(FieldPalette.FEMALE)
-private val BaappFemalePinkBg = Color(FieldPalette.FEMALE_CONTAINER)
-private val BaappMaleBlue = Color(FieldPalette.MALE)
-private val BaappMaleBlueBg = Color(FieldPalette.MALE_CONTAINER)
 
 private data class PaginationTag(
     val ranchId: String,
@@ -132,7 +127,7 @@ fun InventoryScreen(
     var initialRetryTrigger by remember { mutableIntStateOf(0) }
     var paginationRetryTrigger by remember { mutableIntStateOf(0) }
     var canLoadMore by remember { mutableStateOf(true) }
-    var currentOffset by remember { mutableStateOf(0L) }
+    var currentOffset by remember { mutableLongStateOf(0L) }
     val pageSize = 50L
 
     val focusManager = LocalFocusManager.current
@@ -283,12 +278,12 @@ fun InventoryScreen(
                 },
                 navigationIcon = {
                     androidx.compose.material3.TextButton(onClick = onBackClick) {
-                        Text("← Volver", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("← Volver", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = BaappPrimaryGreen,
-                    titleContentColor = Color.White
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimary
                 )
             )
         },
@@ -356,29 +351,33 @@ fun InventoryScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        val softFilterColors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Color(FieldPalette.SOFT_PASTURE),
+                            selectedLabelColor = Color(FieldPalette.PASTURE)
+                        )
                         FilterChip(
                             selected = selectedReproductiveStatus == null,
                             onClick = { onSelectedReproductiveStatusChange(null) },
                             label = { Text("Todas") },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BaappSoftGreen)
+                            colors = softFilterColors
                         )
                         FilterChip(
                             selected = selectedReproductiveStatus == ReproductiveStatus.EMPTY,
                             onClick = { onSelectedReproductiveStatusChange(ReproductiveStatus.EMPTY) },
                             label = { Text("Vacías") },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BaappSoftGreen)
+                            colors = softFilterColors
                         )
                         FilterChip(
                             selected = selectedReproductiveStatus == ReproductiveStatus.PREGNANT,
                             onClick = { onSelectedReproductiveStatusChange(ReproductiveStatus.PREGNANT) },
                             label = { Text("Gestantes") },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BaappSoftGreen)
+                            colors = softFilterColors
                         )
                         FilterChip(
                             selected = selectedReproductiveStatus == ReproductiveStatus.LACTATING,
                             onClick = { onSelectedReproductiveStatusChange(ReproductiveStatus.LACTATING) },
                             label = { Text("Lactando") },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BaappSoftGreen)
+                            colors = softFilterColors
                         )
                     }
                 } else if (currentTab == InventoryTab.LAMBS) {
@@ -387,29 +386,33 @@ fun InventoryScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        val softFilterColors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Color(FieldPalette.SOFT_PASTURE),
+                            selectedLabelColor = Color(FieldPalette.PASTURE)
+                        )
                         FilterChip(
                             selected = selectedLifeStage == null,
                             onClick = { onSelectedLifeStageChange(null) },
                             label = { Text("Todas") },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BaappSoftGreen)
+                            colors = softFilterColors
                         )
                         FilterChip(
                             selected = selectedLifeStage == LifeStage.LAMB_LACTATING,
                             onClick = { onSelectedLifeStageChange(LifeStage.LAMB_LACTATING) },
                             label = { Text("Lactancia") },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BaappSoftGreen)
+                            colors = softFilterColors
                         )
                         FilterChip(
                             selected = selectedLifeStage == LifeStage.LAMB_FATTENING,
                             onClick = { onSelectedLifeStageChange(LifeStage.LAMB_FATTENING) },
                             label = { Text("Engorda") },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BaappSoftGreen)
+                            colors = softFilterColors
                         )
                         FilterChip(
                             selected = selectedLifeStage == LifeStage.EWE_REPLACEMENT,
                             onClick = { onSelectedLifeStageChange(LifeStage.EWE_REPLACEMENT) },
                             label = { Text("Reemplazo") },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = BaappSoftGreen)
+                            colors = softFilterColors
                         )
                     }
                 }
@@ -470,7 +473,7 @@ fun InventoryScreen(
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(10.dp),
-                                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFEBEE))
+                                colors = CardDefaults.cardColors(containerColor = Color(FieldPalette.ALERT_CONTAINER))
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -481,7 +484,7 @@ fun InventoryScreen(
                                 ) {
                                     Text(
                                         text = loadError!!,
-                                        color = Color(0xFFB71C1C),
+                                        color = Color(FieldPalette.ALERT),
                                         style = MaterialTheme.typography.bodySmall,
                                         modifier = Modifier.weight(1f)
                                     )
@@ -513,7 +516,7 @@ fun InventoryScreen(
                                     .padding(16.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                CircularProgressIndicator(color = BaappPrimaryGreen, strokeWidth = 3.dp)
+                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, strokeWidth = 3.dp)
                             }
                         }
                     }
@@ -538,15 +541,16 @@ private fun EweCard(ewe: EweInventoryItem, onCardClick: () -> Unit, onEditClick:
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val femaleIdentity = SexIdentity.of(Sex.FEMALE)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "♀ Hembra",
+                        text = Sex.FEMALE.uiBadgeLabel(),
                         style = MaterialTheme.typography.labelSmall.copy(
-                            color = BaappFemalePink,
+                            color = Color(femaleIdentity.content),
                             fontWeight = FontWeight.Bold
                         ),
                         modifier = Modifier
-                            .background(BaappFemalePinkBg, shape = RoundedCornerShape(4.dp))
+                            .background(Color(femaleIdentity.container), shape = RoundedCornerShape(4.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -556,15 +560,15 @@ private fun EweCard(ewe: EweInventoryItem, onCardClick: () -> Unit, onEditClick:
                     )
                 }
 
-                val (statusText, statusBg, statusColor) = when (ewe.reproductiveStatus) {
-                    ReproductiveStatus.EMPTY -> Triple("Vacía", Color(0xFFECEFF1), Color(0xFF37474F))
-                    ReproductiveStatus.PREGNANT -> Triple("Gestante", Color(0xFFFFF3E0), Color(0xFFBF360C))
-                    ReproductiveStatus.LACTATING -> Triple("Lactando", Color(0xFFE8F5E9), Color(FieldPalette.PASTURE))
-                    else -> Triple(ewe.reproductiveStatus.name, Color(0xFFECEFF1), Color(FieldPalette.MUTED_INK))
+                val (statusBg, statusColor) = when (ewe.reproductiveStatus) {
+                    ReproductiveStatus.EMPTY -> Color(FieldPalette.NEUTRAL_CONTAINER) to Color(FieldPalette.NEUTRAL_INK)
+                    ReproductiveStatus.PREGNANT -> Color(FieldPalette.PREGNANT_CONTAINER) to Color(FieldPalette.PREGNANT_INK)
+                    ReproductiveStatus.LACTATING -> Color(FieldPalette.SOFT_PASTURE) to Color(FieldPalette.PASTURE)
+                    else -> Color(FieldPalette.NEUTRAL_CONTAINER) to Color(FieldPalette.MUTED_INK)
                 }
 
                 Text(
-                    text = statusText,
+                    text = ewe.reproductiveStatus.uiLabel(Sex.FEMALE),
                     style = MaterialTheme.typography.labelSmall.copy(color = statusColor, fontWeight = FontWeight.SemiBold),
                     modifier = Modifier
                         .background(statusBg, shape = RoundedCornerShape(4.dp))
@@ -618,15 +622,16 @@ private fun RamCard(ram: RamInventoryItem, onCardClick: () -> Unit, onEditClick:
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val maleIdentity = SexIdentity.of(Sex.MALE)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "♂ Semental",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            color = BaappMaleBlue,
+                            color = Color(maleIdentity.content),
                             fontWeight = FontWeight.Bold
                         ),
                         modifier = Modifier
-                            .background(BaappMaleBlueBg, shape = RoundedCornerShape(4.dp))
+                            .background(Color(maleIdentity.container), shape = RoundedCornerShape(4.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -639,9 +644,9 @@ private fun RamCard(ram: RamInventoryItem, onCardClick: () -> Unit, onEditClick:
                 val scrotalText = ram.latestScrotalCircumferenceCm?.let { "CE: ${it} cm" } ?: "CE: Sin registro"
                 Text(
                     text = scrotalText,
-                    style = MaterialTheme.typography.labelSmall.copy(color = BaappMaleBlue, fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.labelSmall.copy(color = Color(maleIdentity.content), fontWeight = FontWeight.SemiBold),
                     modifier = Modifier
-                        .background(BaappMaleBlueBg, shape = RoundedCornerShape(4.dp))
+                        .background(Color(maleIdentity.container), shape = RoundedCornerShape(4.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
@@ -701,17 +706,7 @@ private fun RamCard(ram: RamInventoryItem, onCardClick: () -> Unit, onEditClick:
 
 @Composable
 private fun LambCard(lamb: LambInventoryItem, onCardClick: () -> Unit, onEditClick: (() -> Unit)?) {
-    val isMale = lamb.sex == Sex.MALE
-    val sexLabel = if (isMale) "♂ Macho" else "♀ Hembra"
-    val sexColor = if (isMale) BaappMaleBlue else BaappFemalePink
-    val sexBg = if (isMale) BaappMaleBlueBg else BaappFemalePinkBg
-
-    val stageLabel = when (lamb.lifeStage) {
-        LifeStage.LAMB_LACTATING -> "Lactando"
-        LifeStage.LAMB_FATTENING -> "Engorda"
-        LifeStage.EWE_REPLACEMENT -> "Recría / Reemplazo"
-        else -> lamb.lifeStage.name
-    }
+    val sexIdentity = SexIdentity.of(lamb.sex)
 
     Card(
         onClick = onCardClick,
@@ -728,13 +723,13 @@ private fun LambCard(lamb: LambInventoryItem, onCardClick: () -> Unit, onEditCli
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = sexLabel,
+                        text = lamb.sex.uiBadgeLabel(),
                         style = MaterialTheme.typography.labelSmall.copy(
-                            color = sexColor,
+                            color = Color(sexIdentity.content),
                             fontWeight = FontWeight.Bold
                         ),
                         modifier = Modifier
-                            .background(sexBg, shape = RoundedCornerShape(4.dp))
+                            .background(Color(sexIdentity.container), shape = RoundedCornerShape(4.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -745,10 +740,10 @@ private fun LambCard(lamb: LambInventoryItem, onCardClick: () -> Unit, onEditCli
                 }
 
                 Text(
-                    text = stageLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(color = BaappPrimaryGreen, fontWeight = FontWeight.SemiBold),
+                    text = lamb.lifeStage.uiLabel(),
+                    style = MaterialTheme.typography.labelSmall.copy(color = Color(FieldPalette.PASTURE), fontWeight = FontWeight.SemiBold),
                     modifier = Modifier
-                        .background(BaappSoftGreen, shape = RoundedCornerShape(4.dp))
+                        .background(Color(FieldPalette.SOFT_PASTURE), shape = RoundedCornerShape(4.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }

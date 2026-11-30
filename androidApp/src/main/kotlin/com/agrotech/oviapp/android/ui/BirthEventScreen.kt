@@ -58,7 +58,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agrotech.oviapp.android.BirthSaveUiState
+import com.agrotech.oviapp.android.photos.PendingPhotoManager
 import com.agrotech.oviapp.android.ui.theme.FieldPalette
+import com.agrotech.oviapp.android.ui.theme.SexIdentity
 import com.agrotech.oviapp.births.domain.model.BirthEventDraft
 import com.agrotech.oviapp.births.domain.model.LiveOffspringDraft
 import com.agrotech.oviapp.births.domain.repository.BirthEventRepository
@@ -66,26 +68,13 @@ import com.agrotech.oviapp.domain.model.ConceptionMethod
 import com.agrotech.oviapp.domain.model.ParturitionType
 import com.agrotech.oviapp.domain.model.Sex
 import com.agrotech.oviapp.domain.model.UuidV7
-import com.agrotech.oviapp.photos.LocalPhotoCompressor
+import com.agrotech.oviapp.photos.PhotoCompressionConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileOutputStream
-import java.io.InputStream
 import java.time.LocalDate
-
-private val BaappPrimaryGreen = Color(FieldPalette.PASTURE)
-private val BaappSoftGreen = Color(0xFFE8F5E9)
-private val BaappFemalePink = Color(FieldPalette.FEMALE)
-private val BaappFemalePinkBg = Color(FieldPalette.FEMALE_CONTAINER)
-private val BaappMaleBlue = Color(FieldPalette.MALE)
-private val BaappMaleBlueBg = Color(FieldPalette.MALE_CONTAINER)
-private const val MAX_SOURCE_BIRTH_PHOTO_BYTES = 15 * 1024 * 1024
-private const val PENDING_BIRTH_PHOTOS_DIR = "pending_birth_photos"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -165,7 +154,13 @@ fun BirthEventScreen(
                     val unreferenced = obsolete.filterNot { birthEventRepository.isLocalPhotoReferenced(it) }
                     if (unreferenced.isNotEmpty()) {
                         withContext(NonCancellable + Dispatchers.IO) {
-                            unreferenced.forEach { deleteBirthPhotoIfOwned(context.filesDir, it) }
+                            unreferenced.forEach {
+                                PendingPhotoManager.deleteIfOwned(
+                                    context.filesDir,
+                                    PhotoCompressionConfig.PENDING_BIRTH_PHOTOS_DIR_NAME,
+                                    it,
+                                )
+                            }
                         }
                     }
                     draftCreatedPhotos = emptyList()
@@ -194,7 +189,13 @@ fun BirthEventScreen(
                     val unreferenced = candidates.filterNot { birthEventRepository.isLocalPhotoReferenced(it) }
                     if (unreferenced.isNotEmpty()) {
                         withContext(NonCancellable + Dispatchers.IO) {
-                            unreferenced.forEach { deleteBirthPhotoIfOwned(context.filesDir, it) }
+                            unreferenced.forEach {
+                                PendingPhotoManager.deleteIfOwned(
+                                    context.filesDir,
+                                    PhotoCompressionConfig.PENDING_BIRTH_PHOTOS_DIR_NAME,
+                                    it,
+                                )
+                            }
                         }
                     }
                     draftCreatedPhotos = emptyList()
@@ -241,24 +242,25 @@ fun BirthEventScreen(
             scope.launch {
                 isCompressingPhoto = true
                 errorMessage = null
-                var createdFile: File? = null
+                var createdPath: String? = null
                 try {
                     val result = withContext(Dispatchers.IO) {
-                        val stream = context.contentResolver.openInputStream(uri)
-                            ?: throw IllegalStateException("No se pudo abrir la fotografía seleccionada.")
-                        val inputBytes = stream.use { readBoundedBirthPhotoBytes(it, MAX_SOURCE_BIRTH_PHOTO_BYTES) }
-                        val compressed = LocalPhotoCompressor.compressToTarget(inputBytes, maxBytes = 200 * 1024).bytes
-                        val photosDir = File(context.filesDir, PENDING_BIRTH_PHOTOS_DIR).apply { mkdirs() }
-                        val photoFile = File(photosDir, "birth_${System.currentTimeMillis()}.jpg")
-                        createdFile = photoFile
-                        FileOutputStream(photoFile).use { fos -> fos.write(compressed) }
-                        photoFile.absolutePath to compressed.size
+                        PendingPhotoManager.compressAndSaveFromUri(
+                            context = context,
+                            uri = uri,
+                            dirName = PhotoCompressionConfig.PENDING_BIRTH_PHOTOS_DIR_NAME,
+                            filePrefix = "birth",
+                        ).also { (path, _) -> createdPath = path }
                     }
                     val (newPath, compressedSize) = result
                     if (isCancelling) {
                         if (!birthEventRepository.isLocalPhotoReferenced(newPath)) {
                             withContext(NonCancellable + Dispatchers.IO) {
-                                deleteBirthPhotoIfOwned(context.filesDir, newPath)
+                                PendingPhotoManager.deleteIfOwned(
+                                    context.filesDir,
+                                    PhotoCompressionConfig.PENDING_BIRTH_PHOTOS_DIR_NAME,
+                                    newPath,
+                                )
                             }
                         }
                         return@launch
@@ -269,23 +271,35 @@ fun BirthEventScreen(
                         !birthEventRepository.isLocalPhotoReferenced(previousPath)
                     ) {
                         withContext(NonCancellable + Dispatchers.IO) {
-                            deleteBirthPhotoIfOwned(context.filesDir, previousPath)
+                            PendingPhotoManager.deleteIfOwned(
+                                context.filesDir,
+                                PhotoCompressionConfig.PENDING_BIRTH_PHOTOS_DIR_NAME,
+                                previousPath,
+                            )
                         }
                     }
                     draftCreatedPhotos = draftCreatedPhotos.filterNot { it == previousPath } + newPath
                     localPhotoPath = newPath
                     photoSizeBytes = compressedSize
                 } catch (e: CancellationException) {
-                    createdFile?.let { file ->
+                    createdPath?.let { path ->
                         withContext(NonCancellable + Dispatchers.IO) {
-                            deleteBirthPhotoIfOwned(context.filesDir, file.absolutePath)
+                            PendingPhotoManager.deleteIfOwned(
+                                context.filesDir,
+                                PhotoCompressionConfig.PENDING_BIRTH_PHOTOS_DIR_NAME,
+                                path,
+                            )
                         }
                     }
                     throw e
                 } catch (e: Exception) {
-                    createdFile?.let { file ->
+                    createdPath?.let { path ->
                         withContext(NonCancellable + Dispatchers.IO) {
-                            deleteBirthPhotoIfOwned(context.filesDir, file.absolutePath)
+                            PendingPhotoManager.deleteIfOwned(
+                                context.filesDir,
+                                PhotoCompressionConfig.PENDING_BIRTH_PHOTOS_DIR_NAME,
+                                path,
+                            )
                         }
                     }
                     errorMessage = "Error procesando fotografía: ${e.message}"
@@ -314,12 +328,12 @@ fun BirthEventScreen(
                 title = { Text("Registro de Parto (≤ 30 días)", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     TextButton(onClick = handleCancelAndCleanup, enabled = !isSaving) {
-                        Text("← Cancelar", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("← Cancelar", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = BaappPrimaryGreen,
-                    titleContentColor = Color.White
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimary
                 )
             )
         },
@@ -376,7 +390,7 @@ fun BirthEventScreen(
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(8.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFEBEE))
+                            colors = CardDefaults.cardColors(containerColor = Color(FieldPalette.ALERT_CONTAINER))
                         ) {
                             Text(
                                 text = errorMessage!!,
@@ -490,7 +504,8 @@ fun BirthEventScreen(
                                         enabled = !isSaving,
                                         label = { Text(method.name) },
                                         colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = BaappSoftGreen
+                                            selectedContainerColor = Color(FieldPalette.SOFT_PASTURE),
+                                            selectedLabelColor = Color(FieldPalette.PASTURE)
                                         ),
                                         modifier = Modifier.weight(1f)
                                     )
@@ -532,11 +547,11 @@ fun BirthEventScreen(
                                 Text(
                                     text = "Tipo: ${parturitionLabel(deducedType)}",
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        color = BaappPrimaryGreen,
+                                        color = Color(FieldPalette.PASTURE),
                                         fontWeight = FontWeight.Bold
                                     ),
                                     modifier = Modifier
-                                        .background(BaappSoftGreen, shape = RoundedCornerShape(4.dp))
+                                        .background(Color(FieldPalette.SOFT_PASTURE), shape = RoundedCornerShape(4.dp))
                                         .padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
@@ -605,6 +620,8 @@ fun BirthEventScreen(
                                     shape = RoundedCornerShape(8.dp)
                                 )
 
+                                val femaleIdentity = SexIdentity.of(Sex.FEMALE)
+                                val maleIdentity = SexIdentity.of(Sex.MALE)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -617,10 +634,10 @@ fun BirthEventScreen(
                                             }
                                         },
                                         enabled = !isSaving,
-                                        label = { Text("♀ Hembra") },
+                                        label = { Text(Sex.FEMALE.uiBadgeLabel()) },
                                         colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = BaappFemalePinkBg,
-                                            selectedLabelColor = BaappFemalePink
+                                            selectedContainerColor = Color(femaleIdentity.container),
+                                            selectedLabelColor = Color(femaleIdentity.content)
                                         ),
                                         modifier = Modifier.weight(1f)
                                     )
@@ -632,10 +649,10 @@ fun BirthEventScreen(
                                             }
                                         },
                                         enabled = !isSaving,
-                                        label = { Text("♂ Macho") },
+                                        label = { Text(Sex.MALE.uiBadgeLabel()) },
                                         colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = BaappMaleBlueBg,
-                                            selectedLabelColor = BaappMaleBlue
+                                            selectedContainerColor = Color(maleIdentity.container),
+                                            selectedLabelColor = Color(maleIdentity.content)
                                         ),
                                         modifier = Modifier.weight(1f)
                                     )
@@ -712,7 +729,7 @@ fun BirthEventScreen(
                                     Text(
                                         text = "Comprimida: ~${photoSizeBytes!! / 1024} KB (OK)",
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            color = BaappPrimaryGreen,
+                                            color = MaterialTheme.colorScheme.primary,
                                             fontWeight = FontWeight.Bold
                                         )
                                     )
@@ -759,10 +776,13 @@ fun BirthEventScreen(
                             .fillMaxWidth()
                             .heightIn(min = 56.dp),
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = BaappPrimaryGreen)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
                     ) {
                         if (isSaving) {
-                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(24.dp))
                         } else {
                             Text(
                                 text = "Registrar Parto en Corral",
@@ -820,31 +840,4 @@ private fun parturitionLabel(type: ParturitionType): String = when (type) {
     ParturitionType.TRIPLET -> "TRILLIZOS (3)"
     ParturitionType.QUADRUPLET -> "CUATRILLIZOS (4)"
     ParturitionType.QUINTUPLET -> "QUINTILLIZOS (5)"
-}
-
-private fun readBoundedBirthPhotoBytes(inputStream: InputStream, maxBytes: Int): ByteArray {
-    val buffer = ByteArray(8 * 1024)
-    val output = ByteArrayOutputStream()
-    var totalRead = 0
-    while (true) {
-        val read = inputStream.read(buffer)
-        if (read == -1) break
-        totalRead += read
-        if (totalRead > maxBytes) {
-            throw IllegalStateException("La fotografía supera el tamaño máximo permitido (15 MB).")
-        }
-        output.write(buffer, 0, read)
-    }
-    return output.toByteArray()
-}
-
-private fun deleteBirthPhotoIfOwned(filesDir: File, path: String?) {
-    if (path.isNullOrBlank()) return
-    runCatching {
-        val ownedDir = File(filesDir, PENDING_BIRTH_PHOTOS_DIR).canonicalFile
-        val target = File(path).canonicalFile
-        if (target.parentFile == ownedDir && target.isFile) {
-            target.delete()
-        }
-    }
 }

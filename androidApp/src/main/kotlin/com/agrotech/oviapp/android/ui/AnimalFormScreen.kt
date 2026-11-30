@@ -1,11 +1,9 @@
 package com.agrotech.oviapp.android.ui
 
-import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,11 +11,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -59,10 +55,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agrotech.oviapp.android.AnimalSaveUiState
+import com.agrotech.oviapp.android.photos.PendingPhotoManager
 import com.agrotech.oviapp.android.ui.theme.FieldPalette
+import com.agrotech.oviapp.android.ui.theme.SexIdentity
 import com.agrotech.oviapp.animals.domain.model.AnimalFormState
 import com.agrotech.oviapp.animals.domain.repository.AnimalCommandRepository
-import com.agrotech.oviapp.domain.model.UuidV7
 import com.agrotech.oviapp.domain.model.AnimalCatalogs
 import com.agrotech.oviapp.domain.model.ConceptionMethod
 import com.agrotech.oviapp.domain.model.EntryReason
@@ -70,25 +67,13 @@ import com.agrotech.oviapp.domain.model.LifeStage
 import com.agrotech.oviapp.domain.model.ParturitionType
 import com.agrotech.oviapp.domain.model.ReproductiveStatus
 import com.agrotech.oviapp.domain.model.Sex
-import com.agrotech.oviapp.media.ImageCompressor
+import com.agrotech.oviapp.domain.model.UuidV7
+import com.agrotech.oviapp.photos.PhotoCompressionConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileOutputStream
-import java.io.InputStream
-
-private const val MAX_SOURCE_PHOTO_BYTES = 15 * 1024 * 1024
-private const val PENDING_PHOTOS_DIR_NAME = "pending_animal_photos"
-
-private val BaappPrimaryGreen = Color(FieldPalette.PASTURE)
-private val BaappFemalePink = Color(FieldPalette.FEMALE)
-private val BaappFemalePinkBg = Color(FieldPalette.FEMALE_CONTAINER)
-private val BaappMaleBlue = Color(FieldPalette.MALE)
-private val BaappMaleBlueBg = Color(FieldPalette.MALE_CONTAINER)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -169,9 +154,19 @@ fun AnimalFormScreen(
                         previousCommitted != saveState.localPhotoPath &&
                         !commandRepository.isLocalPhotoReferencedByPendingSync(previousCommitted)
                     withContext(NonCancellable + Dispatchers.IO) {
-                        obsoleteDrafts.forEach { deletePendingPhotoIfOwned(context.filesDir, it) }
+                        obsoleteDrafts.forEach {
+                            PendingPhotoManager.deleteIfOwned(
+                                context.filesDir,
+                                PhotoCompressionConfig.PENDING_ANIMAL_PHOTOS_DIR_NAME,
+                                it,
+                            )
+                        }
                         if (deletePrev) {
-                            deletePendingPhotoIfOwned(context.filesDir, previousCommitted)
+                            PendingPhotoManager.deleteIfOwned(
+                                context.filesDir,
+                                PhotoCompressionConfig.PENDING_ANIMAL_PHOTOS_DIR_NAME,
+                                previousCommitted,
+                            )
                         }
                     }
                     draftCreatedPhotos = emptyList()
@@ -194,7 +189,13 @@ fun AnimalFormScreen(
         draftCreatedPhotos = emptyList()
         if (toDelete.isNotEmpty()) {
             scope.launch(NonCancellable + Dispatchers.IO) {
-                toDelete.forEach { deletePendingPhotoIfOwned(context.filesDir, it) }
+                toDelete.forEach {
+                    PendingPhotoManager.deleteIfOwned(
+                        context.filesDir,
+                        PhotoCompressionConfig.PENDING_ANIMAL_PHOTOS_DIR_NAME,
+                        it,
+                    )
+                }
             }
         }
         onResetSaveState()
@@ -269,26 +270,25 @@ fun AnimalFormScreen(
             scope.launch {
                 isCompressingPhoto = true
                 errorMessage = null
-                var createdFile: File? = null
+                var createdPath: String? = null
                 try {
                     val result = withContext(Dispatchers.IO) {
-                        val stream = context.contentResolver.openInputStream(uri)
-                            ?: throw IllegalStateException("No se pudo abrir la fotografía seleccionada.")
-                        val inputBytes = stream.use { readBoundedPhotoBytes(it, MAX_SOURCE_PHOTO_BYTES) }
-                        val compressedBytes = ImageCompressor.compressToTarget(inputBytes, 200 * 1024)
-                        val photosDir = File(context.filesDir, PENDING_PHOTOS_DIR_NAME).apply { mkdirs() }
-                        val photoFile = File(photosDir, "animal_${System.currentTimeMillis()}.jpg")
-                        createdFile = photoFile
-                        FileOutputStream(photoFile).use { fos ->
-                            fos.write(compressedBytes)
-                        }
-                        photoFile.absolutePath to compressedBytes.size
+                        PendingPhotoManager.compressAndSaveFromUri(
+                            context = context,
+                            uri = uri,
+                            dirName = PhotoCompressionConfig.PENDING_ANIMAL_PHOTOS_DIR_NAME,
+                            filePrefix = "animal",
+                        ).also { (path, _) -> createdPath = path }
                     }
                     val (newPath, compressedSize) = result
                     val prevLocal = localPhotoPath
                     if (prevLocal != null && prevLocal != committedPhotoPath) {
                         withContext(NonCancellable + Dispatchers.IO) {
-                            deletePendingPhotoIfOwned(context.filesDir, prevLocal)
+                            PendingPhotoManager.deleteIfOwned(
+                                context.filesDir,
+                                PhotoCompressionConfig.PENDING_ANIMAL_PHOTOS_DIR_NAME,
+                                prevLocal,
+                            )
                         }
                     }
                     draftCreatedPhotos = draftCreatedPhotos.filterNot { it == prevLocal } + newPath
@@ -296,16 +296,24 @@ fun AnimalFormScreen(
                     photoSizeBytes = compressedSize
                     photoS3Key = null
                 } catch (e: CancellationException) {
-                    createdFile?.let { file ->
+                    createdPath?.let { path ->
                         withContext(NonCancellable + Dispatchers.IO) {
-                            deletePendingPhotoIfOwned(context.filesDir, file.absolutePath)
+                            PendingPhotoManager.deleteIfOwned(
+                                context.filesDir,
+                                PhotoCompressionConfig.PENDING_ANIMAL_PHOTOS_DIR_NAME,
+                                path,
+                            )
                         }
                     }
                     throw e
                 } catch (e: Exception) {
-                    createdFile?.let { file ->
+                    createdPath?.let { path ->
                         withContext(NonCancellable + Dispatchers.IO) {
-                            deletePendingPhotoIfOwned(context.filesDir, file.absolutePath)
+                            PendingPhotoManager.deleteIfOwned(
+                                context.filesDir,
+                                PhotoCompressionConfig.PENDING_ANIMAL_PHOTOS_DIR_NAME,
+                                path,
+                            )
                         }
                     }
                     errorMessage = "Error procesando fotografía: ${e.message}"
@@ -325,12 +333,12 @@ fun AnimalFormScreen(
                 title = { Text(screenTitle, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     TextButton(onClick = handleCancelAndCleanup, enabled = !isSaving) {
-                        Text("← Cancelar", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("← Cancelar", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = BaappPrimaryGreen,
-                    titleContentColor = Color.White
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimary
                 )
             )
         },
@@ -414,7 +422,7 @@ fun AnimalFormScreen(
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(8.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFEBEE))
+                        colors = CardDefaults.cardColors(containerColor = Color(FieldPalette.ALERT_CONTAINER))
                     ) {
                         Text(
                             text = errorMessage!!,
@@ -486,6 +494,8 @@ fun AnimalFormScreen(
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("2. Sexo y Características", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
 
+                        val femaleIdentity = SexIdentity.of(Sex.FEMALE)
+                        val maleIdentity = SexIdentity.of(Sex.MALE)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
                                 selected = sex == Sex.FEMALE,
@@ -495,10 +505,10 @@ fun AnimalFormScreen(
                                         reproductiveStatus = ReproductiveStatus.EMPTY
                                     }
                                 },
-                                label = { Text("♀ Hembra") },
+                                label = { Text(Sex.FEMALE.uiHeaderLabel()) },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = BaappFemalePinkBg,
-                                    selectedLabelColor = BaappFemalePink
+                                    selectedContainerColor = Color(femaleIdentity.container),
+                                    selectedLabelColor = Color(femaleIdentity.content)
                                 ),
                                 modifier = Modifier.weight(1f)
                             )
@@ -515,10 +525,10 @@ fun AnimalFormScreen(
                                         reproductiveStatus = ReproductiveStatus.EMPTY
                                     }
                                 },
-                                label = { Text("♂ Macho (Semental)") },
+                                label = { Text(Sex.MALE.uiHeaderLabel()) },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = BaappMaleBlueBg,
-                                    selectedLabelColor = BaappMaleBlue
+                                    selectedContainerColor = Color(maleIdentity.container),
+                                    selectedLabelColor = Color(maleIdentity.content)
                                 ),
                                 modifier = Modifier.weight(1f)
                             )
@@ -577,7 +587,7 @@ fun AnimalFormScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             OutlinedTextField(
-                                value = lifeStageLabel(lifeStage),
+                                value = lifeStage.uiLabel(),
                                 onValueChange = {},
                                 readOnly = true,
                                 label = { Text("Etapa de Vida") },
@@ -591,7 +601,7 @@ fun AnimalFormScreen(
                             ) {
                                 allowedStages.forEach { stage ->
                                     DropdownMenuItem(
-                                        text = { Text(lifeStageLabel(stage)) },
+                                        text = { Text(stage.uiLabel()) },
                                         onClick = {
                                             lifeStage = stage
                                             lifeStageExpanded = false
@@ -613,7 +623,7 @@ fun AnimalFormScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             OutlinedTextField(
-                                value = reproductiveStatusLabel(reproductiveStatus),
+                                value = reproductiveStatus.uiLabel(sex),
                                 onValueChange = {},
                                 readOnly = true,
                                 label = { Text("Estado Reproductivo") },
@@ -627,7 +637,7 @@ fun AnimalFormScreen(
                             ) {
                                 allowedRepro.forEach { status ->
                                     DropdownMenuItem(
-                                        text = { Text(reproductiveStatusLabel(status)) },
+                                        text = { Text(status.uiLabel(sex)) },
                                         onClick = {
                                             reproductiveStatus = status
                                             reproExpanded = false
@@ -863,7 +873,7 @@ fun AnimalFormScreen(
                                 Text(
                                     text = "Comprimida: ~$kb KB (OK)",
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        color = BaappPrimaryGreen,
+                                        color = MaterialTheme.colorScheme.primary,
                                         fontWeight = FontWeight.Bold
                                     )
                                 )
@@ -871,7 +881,7 @@ fun AnimalFormScreen(
                                 Text(
                                     text = "Foto guardada en ficha",
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        color = BaappPrimaryGreen,
+                                        color = MaterialTheme.colorScheme.primary,
                                         fontWeight = FontWeight.Bold
                                     )
                                 )
@@ -891,7 +901,11 @@ fun AnimalFormScreen(
                                     val toRemove = localPhotoPath
                                     if (toRemove != null && toRemove != committedPhotoPath) {
                                         scope.launch(NonCancellable + Dispatchers.IO) {
-                                            deletePendingPhotoIfOwned(context.filesDir, toRemove)
+                                            PendingPhotoManager.deleteIfOwned(
+                                                context.filesDir,
+                                                PhotoCompressionConfig.PENDING_ANIMAL_PHOTOS_DIR_NAME,
+                                                toRemove,
+                                            )
                                         }
                                     }
                                     draftCreatedPhotos = draftCreatedPhotos.filterNot { it == toRemove }
@@ -943,10 +957,13 @@ fun AnimalFormScreen(
                         .fillMaxWidth()
                         .heightIn(min = 56.dp),
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = BaappPrimaryGreen)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
                     if (isSaving) {
-                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(24.dp))
                     } else {
                         Text(
                             text = if (isEditMode) "Guardar Cambios" else "Registrar Ejemplar en Corral",
@@ -960,51 +977,10 @@ fun AnimalFormScreen(
     }
 }
 
-private fun lifeStageLabel(stage: LifeStage): String = when (stage) {
-    LifeStage.ADULT -> "Adulto"
-    LifeStage.LAMB_LACTATING -> "Cría Lactante"
-    LifeStage.LAMB_FATTENING -> "Cría en Engorda"
-    LifeStage.EWE_REPLACEMENT -> "Recría / Reemplazo"
-}
-
-private fun reproductiveStatusLabel(status: ReproductiveStatus): String = when (status) {
-    ReproductiveStatus.EMPTY -> "Vacía / Inactivo"
-    ReproductiveStatus.PREGNANT -> "Gestante"
-    ReproductiveStatus.LACTATING -> "Lactando"
-    ReproductiveStatus.STUD_RAM -> "Semental Activo"
-}
-
 private fun entryReasonLabel(reason: EntryReason): String = when (reason) {
     EntryReason.BIRTH -> "Nacimiento"
     EntryReason.PURCHASE -> "Compra"
     EntryReason.REENTRY -> "Reingreso"
     EntryReason.TRANSFER -> "Traslado"
     EntryReason.OTHER -> "Otro"
-}
-
-private fun readBoundedPhotoBytes(inputStream: InputStream, maxBytes: Int): ByteArray {
-    val buffer = ByteArray(8 * 1024)
-    val output = ByteArrayOutputStream()
-    var totalRead = 0
-    while (true) {
-        val read = inputStream.read(buffer)
-        if (read == -1) break
-        totalRead += read
-        if (totalRead > maxBytes) {
-            throw IllegalStateException("La fotografía supera el tamaño máximo permitido (15 MB).")
-        }
-        output.write(buffer, 0, read)
-    }
-    return output.toByteArray()
-}
-
-private fun deletePendingPhotoIfOwned(filesDir: File, path: String?) {
-    if (path.isNullOrBlank()) return
-    runCatching {
-        val ownedDir = File(filesDir, PENDING_PHOTOS_DIR_NAME).canonicalFile
-        val target = File(path).canonicalFile
-        if (target.parentFile == ownedDir && target.isFile) {
-            target.delete()
-        }
-    }
 }

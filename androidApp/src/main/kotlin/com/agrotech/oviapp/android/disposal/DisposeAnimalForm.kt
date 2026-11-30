@@ -19,6 +19,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.agrotech.oviapp.android.ui.uiLabel
 import com.agrotech.oviapp.disposal.DisposalError
 import com.agrotech.oviapp.disposal.DisposalResult
 import com.agrotech.oviapp.disposal.MortalityInput
@@ -101,7 +102,7 @@ fun DisposeAnimalForm(
                     FilterChip(
                         selected = option == stage,
                         onClick = { stage = option },
-                        label = { Text(option.label()) },
+                        label = { Text(option.uiLabel()) },
                         modifier = Modifier.heightIn(min = 56.dp),
                     )
                 }
@@ -132,13 +133,6 @@ fun DisposeAnimalForm(
             else -> Unit
         }
     }
-}
-
-private fun LifeStage.label(): String = when (this) {
-    LifeStage.LAMB_LACTATING -> "Cordero lactante"
-    LifeStage.LAMB_FATTENING -> "Engorda"
-    LifeStage.EWE_REPLACEMENT -> "Reemplazo"
-    LifeStage.ADULT -> "Adulto"
 }
 
 private fun DisposalError.message(): String = when (this) {
