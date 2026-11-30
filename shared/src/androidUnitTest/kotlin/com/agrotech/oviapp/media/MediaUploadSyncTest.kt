@@ -284,4 +284,100 @@ class MediaUploadSyncTest {
         assertTrue(!batchCalled, "El lote no debe enviarse si falló la subida a S3")
         assertEquals(1L, queue.pendingCountForAccount("dueno"))
     }
+
+    @Test
+    fun twoConfirmedPhotoMutationsOnSameAnimalRetainLaterConfirmedPhotoKey() = runTest {
+        var clockMillis = 1_795_361_405_000L
+        val timedQueue = PendingSyncQueue(database, nowMillis = { clockMillis })
+        val m1 = timedQueue.writeAndEnqueue(
+            entityType = SyncEntityType.ANIMAL,
+            operation = SyncOperation.CREATE,
+            payloadJson = """{"id":"a-two","photoS3Key":null}""",
+            localPhotoPath = "/app/files/pending_photos/photo_v1.jpg",
+            accountId = "dueno",
+        ) {
+            database.oviAppDatabaseQueries.insertAnimal(
+                id = "a-two",
+                ranch_id = "r1",
+                folio_interno = "A-002",
+                siniiga_chip = null,
+                registro_uno = null,
+                adn = null,
+                breed = "DORPER",
+                color = "Blanco",
+                sex = "FEMALE",
+                birth_date = "2026-01-01",
+                weaning_date = null,
+                parturition_type = "SIMPLE",
+                conception_method = "MN",
+                sire_id = null,
+                dam_id = null,
+                external_sire_folio = null,
+                external_dam_folio = null,
+                entry_reason = "BIRTH",
+                criador_name = null,
+                photo_s3_key = null,
+                birth_event_id = null,
+                mortality_date = null,
+                mortality_cause = null,
+                life_stage = "LAMB_LACTATING",
+                reproductive_status = "EMPTY",
+                status = "ACTIVE",
+                updated_at = "2026-11-22T15:30:05.000Z",
+            )
+        }
+        clockMillis += 1_000L
+        val m2 = timedQueue.writeAndEnqueue(
+            entityType = SyncEntityType.ANIMAL,
+            operation = SyncOperation.UPDATE,
+            payloadJson = """{"id":"a-two","photoS3Key":null}""",
+            localPhotoPath = "/app/files/pending_photos/photo_v2.jpg",
+            accountId = "dueno",
+        ) {}
+
+        var presignIndex = 0
+        val client = HttpClient(MockEngine { request ->
+            when {
+                request.url.encodedPath.endsWith("/api/v1/media/presigned-upload") -> {
+                    presignIndex += 1
+                    val key = "r1/animals/photo_v$presignIndex.jpg"
+                    respond(
+                        content = """{"uploadUrl":"https://s3.us-east-2.amazonaws.com/bucket/$key","s3Key":"$key","expiresInSeconds":300}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                request.url.host.contains("amazonaws.com") -> respond(content = "", status = HttpStatusCode.OK)
+                request.url.encodedPath.endsWith("/api/v1/sync/batch") -> respond(
+                    content = """
+                        {
+                          "results": [
+                            {"mutation_id":"${m1.mutationId}","status":"APPLIED"},
+                            {"mutation_id":"${m2.mutationId}","status":"APPLIED"}
+                          ]
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+                else -> error("Unexpected request: ${request.url}")
+            }
+        })
+
+        val engine = OfflineSyncEngine(
+            queue = timedQueue,
+            api = KtorSyncBatchApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            pendingProvider = { timedQueue.pendingForAccount("dueno") },
+            mediaUploadApi = KtorMediaUploadApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            readPhotoBytes = { byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x00) },
+        )
+
+        val outcome = engine.syncPending()
+        assertEquals(SyncOutcome.Success(syncedCount = 2, failedCount = 0), outcome)
+        assertEquals(0L, timedQueue.pendingCountForAccount("dueno"))
+        assertEquals(
+            "r1/animals/photo_v2.jpg",
+            database.oviAppDatabaseQueries.selectAnimalById("a-two").executeAsOne().photo_s3_key,
+        )
+    }
 }

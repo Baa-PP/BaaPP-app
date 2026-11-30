@@ -184,10 +184,7 @@ updateAnimalPhotoS3Key:
 UPDATE local_animals
 SET photo_s3_key = :photoS3Key
 WHERE id = :id
-  AND (
-    (updated_at <= :occurredAt AND (photo_s3_key IS NULL OR photo_s3_key = :photoS3Key))
-    OR photo_s3_key IS NULL
-  );
+  AND (updated_at <= :occurredAt OR photo_s3_key IS NULL);
 
 updateAnimalFromServerSummary:
 UPDATE local_animals

@@ -199,6 +199,7 @@ class IncrementalPullEngine internal constructor(
                 ?: continue
             obj["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { ids += it }
             obj["animalId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { ids += it }
+            obj["damId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { ids += it }
             val lambs = obj["lambs"] as? JsonArray
             lambs?.forEach { elem ->
                 val lambObj = elem as? JsonObject ?: return@forEach

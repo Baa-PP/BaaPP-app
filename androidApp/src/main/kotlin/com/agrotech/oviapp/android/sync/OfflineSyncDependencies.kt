@@ -195,7 +195,7 @@ object OfflineSyncDependencies {
                 if (pullOutcome is PullOutcome.NotAuthenticated) {
                     return@withContext SyncOutcome.NotAuthenticated
                 }
-                if (pullOutcome is PullOutcome.RetryLater && pushOutcome is SyncOutcome.NothingToSync) {
+                if (pullOutcome is PullOutcome.RetryLater) {
                     return@withContext SyncOutcome.RetryLater(pullOutcome.reason, pullOutcome.cause)
                 }
             }
