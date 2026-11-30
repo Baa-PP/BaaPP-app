@@ -4,6 +4,7 @@ import com.agrotech.oviapp.auth.data.KtorAuthService
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
+import io.ktor.client.request.header
 import io.ktor.client.request.parameter
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
@@ -68,6 +69,7 @@ class KtorSyncPullApi(
     private val httpClient: HttpClient,
     baseUrl: String,
     private val accessToken: suspend () -> String?,
+    private val expectedRanchId: String? = null,
 ) : SyncPullApi {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -90,6 +92,7 @@ class KtorSyncPullApi(
 
         val response: HttpResponse = httpClient.get(endpoint) {
             bearerAuth(jwt)
+            expectedRanchId?.takeIf { it.isNotBlank() }?.let { header("X-Active-Ranch-Id", it) }
             parameter("page", page)
             parameter("size", size)
             if (!updatedAfter.isNullOrBlank()) {

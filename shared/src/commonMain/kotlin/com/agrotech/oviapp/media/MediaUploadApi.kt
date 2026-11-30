@@ -3,6 +3,7 @@ package com.agrotech.oviapp.media
 import com.agrotech.oviapp.auth.data.KtorAuthService
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
@@ -53,6 +54,7 @@ class KtorMediaUploadApi(
     private val httpClient: HttpClient,
     baseUrl: String,
     private val accessToken: suspend () -> String?,
+    private val expectedRanchId: String? = null,
 ) : MediaUploadApi {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -73,6 +75,7 @@ class KtorMediaUploadApi(
 
         val response: HttpResponse = httpClient.post(presignedEndpoint) {
             bearerAuth(jwt)
+            expectedRanchId?.takeIf { it.isNotBlank() }?.let { header("X-Active-Ranch-Id", it) }
             contentType(ContentType.Application.Json)
             setBody(json.encodeToString(request))
         }

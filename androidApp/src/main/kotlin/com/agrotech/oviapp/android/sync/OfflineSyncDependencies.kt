@@ -101,34 +101,64 @@ object OfflineSyncDependencies {
 
     fun engine(context: Context): OfflineSyncEngine {
         val appContext = context.applicationContext
-        val account = activeAccountId(appContext)
-        return createEngineForAccount(appContext, account)
+        val session = sessionStorage(appContext).getSession()
+        return createEngineForSession(
+            appContext = appContext,
+            expectedAccount = session?.username?.takeIf { it.isNotBlank() },
+            expectedSessionId = session?.sessionId,
+            expectedRanchId = session?.ranchId,
+        )
     }
 
-    private fun createEngineForAccount(appContext: Context, expectedAccount: String?): OfflineSyncEngine {
+    private fun tokenProviderForSnapshot(
+        appContext: Context,
+        expectedAccount: String?,
+        expectedSessionId: String?,
+        expectedRanchId: String?,
+    ): suspend () -> String? {
         val storage = sessionStorage(appContext)
-        val db = database(appContext)
-        val queue = PendingSyncQueue(db)
-        val client = httpClient(appContext)
-        // Verifica antes de cada petición que la sesión almacenada siga perteneciendo a la cuenta del snapshot.
-        val tokenProvider: suspend () -> String? = {
+        return {
             val session = storage.getSession()
             val currentAccount = session?.username?.takeIf { it.isNotBlank() }
-            if (session != null && expectedAccount != null && currentAccount == expectedAccount) {
+            if (session != null &&
+                expectedAccount != null &&
+                currentAccount == expectedAccount &&
+                session.sessionId == expectedSessionId &&
+                session.ranchId == expectedRanchId
+            ) {
                 session.accessToken
             } else {
                 null
             }
         }
+    }
+
+    private fun createEngineForSession(
+        appContext: Context,
+        expectedAccount: String?,
+        expectedSessionId: String?,
+        expectedRanchId: String?,
+    ): OfflineSyncEngine {
+        val db = database(appContext)
+        val queue = PendingSyncQueue(db)
+        val client = httpClient(appContext)
+        val tokenProvider = tokenProviderForSnapshot(
+            appContext = appContext,
+            expectedAccount = expectedAccount,
+            expectedSessionId = expectedSessionId,
+            expectedRanchId = expectedRanchId,
+        )
         val api = KtorSyncBatchApi(
             httpClient = client,
             baseUrl = apiBaseUrl,
             accessToken = tokenProvider,
+            expectedRanchId = expectedRanchId,
         )
         val mediaApi = KtorMediaUploadApi(
             httpClient = client,
             baseUrl = apiBaseUrl,
             accessToken = tokenProvider,
+            expectedRanchId = expectedRanchId,
         )
         val pendingPhotosDir = File(appContext.filesDir, PhotoCompressionConfig.PENDING_PHOTOS_DIR_NAME)
             .canonicalPath
@@ -144,25 +174,27 @@ object OfflineSyncDependencies {
         )
     }
 
-    private fun createPullEngineForAccount(appContext: Context, expectedAccount: String?): IncrementalPullEngine {
-        val storage = sessionStorage(appContext)
+    private fun createPullEngineForSession(
+        appContext: Context,
+        expectedAccount: String?,
+        expectedSessionId: String?,
+        expectedRanchId: String?,
+    ): IncrementalPullEngine {
         val db = database(appContext)
         val client = httpClient(appContext)
-        val tokenProvider: suspend () -> String? = {
-            val session = storage.getSession()
-            val currentAccount = session?.username?.takeIf { it.isNotBlank() }
-            if (session != null && expectedAccount != null && currentAccount == expectedAccount) {
-                session.accessToken
-            } else {
-                null
-            }
-        }
+        val tokenProvider = tokenProviderForSnapshot(
+            appContext = appContext,
+            expectedAccount = expectedAccount,
+            expectedSessionId = expectedSessionId,
+            expectedRanchId = expectedRanchId,
+        )
         return IncrementalPullEngine(
             database = db,
             api = KtorSyncPullApi(
                 httpClient = client,
                 baseUrl = apiBaseUrl,
                 accessToken = tokenProvider,
+                expectedRanchId = expectedRanchId,
             ),
         )
     }
@@ -183,7 +215,12 @@ object OfflineSyncDependencies {
                     current.username?.takeIf { it.isNotBlank() } == snapshotAccount
             }
 
-            val pushOutcome = createEngineForAccount(appContext, snapshotAccount).syncPending(
+            val pushOutcome = createEngineForSession(
+                appContext = appContext,
+                expectedAccount = snapshotAccount,
+                expectedSessionId = snapshotSessionId,
+                expectedRanchId = snapshotRanchId,
+            ).syncPending(
                 isAuthenticated = stillSameAccount,
             )
 
@@ -191,7 +228,12 @@ object OfflineSyncDependencies {
             if (pushOutcome is SyncOutcome.NothingToSync ||
                 (pushOutcome is SyncOutcome.Success && pushOutcome.failedCount == 0)
             ) {
-                val pullOutcome = createPullEngineForAccount(appContext, snapshotAccount).pullIncremental(
+                val pullOutcome = createPullEngineForSession(
+                    appContext = appContext,
+                    expectedAccount = snapshotAccount,
+                    expectedSessionId = snapshotSessionId,
+                    expectedRanchId = snapshotRanchId,
+                ).pullIncremental(
                     ranchId = snapshotRanchId,
                     isAuthenticated = stillSameAccount,
                 )

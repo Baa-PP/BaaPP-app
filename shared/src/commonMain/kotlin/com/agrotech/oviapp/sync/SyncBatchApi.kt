@@ -2,6 +2,7 @@ package com.agrotech.oviapp.sync
 
 import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
+import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -31,6 +32,7 @@ class KtorSyncBatchApi(
     private val httpClient: HttpClient,
     baseUrl: String,
     private val accessToken: suspend () -> String?,
+    private val expectedRanchId: String? = null,
 ) : SyncBatchApi {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -46,6 +48,7 @@ class KtorSyncBatchApi(
 
         val response: HttpResponse = httpClient.post(endpoint) {
             bearerAuth(jwt)
+            expectedRanchId?.takeIf { it.isNotBlank() }?.let { header("X-Active-Ranch-Id", it) }
             contentType(ContentType.Application.Json)
             setBody(json.encodeToString(request))
         }
