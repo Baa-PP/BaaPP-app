@@ -66,7 +66,9 @@ class IncrementalPullEngine internal constructor(
                 )
                 fetchedItems += pageResponse.items
                 page += 1
-                if (pageResponse.items.isEmpty() || page >= pageResponse.totalPages) {
+                val reachedKnownEnd = pageResponse.totalPages > 0 && page >= pageResponse.totalPages
+                val reachedImplicitEnd = pageResponse.totalPages <= 0 && pageResponse.items.size < pageSize
+                if (pageResponse.items.isEmpty() || reachedKnownEnd || reachedImplicitEnd) {
                     break
                 }
             }
@@ -94,6 +96,7 @@ class IncrementalPullEngine internal constructor(
             var upserted = 0
             var skippedPending = 0
             var minSkippedInstant: Instant? = null
+            var hasUnparseableSkippedTimestamp = false
             val appliedInstants = mutableListOf<Pair<Instant, String>>()
 
             for (item in fetchedItems) {
@@ -101,10 +104,11 @@ class IncrementalPullEngine internal constructor(
 
                 if (item.id in pendingAnimalIds) {
                     skippedPending += 1
-                    parseInstantOrNull(item.updatedAt)?.let { ts ->
-                        if (minSkippedInstant == null || ts < minSkippedInstant!!) {
-                            minSkippedInstant = ts
-                        }
+                    val ts = parseInstantOrNull(item.updatedAt)
+                    if (ts == null) {
+                        hasUnparseableSkippedTimestamp = true
+                    } else if (minSkippedInstant == null || ts < minSkippedInstant!!) {
+                        minSkippedInstant = ts
                     }
                     continue
                 }
@@ -174,11 +178,15 @@ class IncrementalPullEngine internal constructor(
             // Solo avanzamos el cursor hasta antes del cambio omitido más antiguo (si hubo mutaciones pendientes),
             // así cuando esa mutación termine de subirse, el próximo pull volverá a traer la versión del servidor.
             val currentWatermarkInstant = currentWatermark?.let(::parseInstantOrNull)
-            val safeNewWatermark = appliedInstants
-                .filter { (ts, _) -> minSkippedInstant == null || ts < minSkippedInstant!! }
-                .maxByOrNull { (ts, _) -> ts }
-                ?.takeIf { (ts, _) -> currentWatermarkInstant == null || ts > currentWatermarkInstant }
-                ?.second
+            val safeNewWatermark = if (hasUnparseableSkippedTimestamp) {
+                null
+            } else {
+                appliedInstants
+                    .filter { (ts, _) -> minSkippedInstant == null || ts < minSkippedInstant!! }
+                    .maxByOrNull { (ts, _) -> ts }
+                    ?.takeIf { (ts, _) -> currentWatermarkInstant == null || ts > currentWatermarkInstant }
+                    ?.second
+            }
 
             if (safeNewWatermark != null) {
                 queries.upsertSyncWatermark(

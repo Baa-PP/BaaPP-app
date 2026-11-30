@@ -173,11 +173,14 @@ object OfflineSyncDependencies {
             val session = sessionStorage(appContext).getSession()
             val snapshotAccount = session?.username?.takeIf { it.isNotBlank() }
                 ?: return@withContext SyncOutcome.NotAuthenticated
+            val snapshotSessionId = session.sessionId
             val snapshotRanchId = session.ranchId
             val stillSameAccount: () -> Boolean = {
                 val current = sessionStorage(appContext).getSession()
                 !current?.accessToken.isNullOrBlank() &&
-                    current?.username?.takeIf { it.isNotBlank() } == snapshotAccount
+                    current?.sessionId == snapshotSessionId &&
+                    current.ranchId == snapshotRanchId &&
+                    current.username?.takeIf { it.isNotBlank() } == snapshotAccount
             }
 
             val pushOutcome = createEngineForAccount(appContext, snapshotAccount).syncPending(
