@@ -38,6 +38,7 @@ import com.agrotech.oviapp.android.AnimalSaveUiState
 import com.agrotech.oviapp.android.BirthSaveUiState
 import com.agrotech.oviapp.android.InitialState
 import com.agrotech.oviapp.android.MainAppViewModel
+import com.agrotech.oviapp.android.performLogout
 import com.agrotech.oviapp.animals.domain.model.AnimalFormState
 import com.agrotech.oviapp.animals.domain.repository.AnimalCommandRepository
 import com.agrotech.oviapp.animals.domain.repository.AnimalInventoryRepository
@@ -96,7 +97,8 @@ internal fun MainApp(viewModel: MainAppViewModel) {
                 syncFeedback = viewModel.syncFeedback,
                 onSyncFeedbackShown = { viewModel.clearSyncFeedback() },
                 onSyncNowClick = { viewModel.syncNow() },
-                onClaimUnownedPendingClick = { viewModel.claimUnownedPendingMutations() }
+                onClaimUnownedPendingClick = { viewModel.claimUnownedPendingMutations() },
+                onLogoutClick = { viewModel.logout() }
             )
         }
         is InitialState.Error -> {
@@ -228,7 +230,8 @@ fun AppNavigation(
     syncFeedback: String? = null,
     onSyncFeedbackShown: () -> Unit = {},
     onSyncNowClick: () -> Unit = {},
-    onClaimUnownedPendingClick: () -> Unit = {}
+    onClaimUnownedPendingClick: () -> Unit = {},
+    onLogoutClick: (() -> Unit)? = null
 ) {
     var currentScreen by rememberSaveable(stateSaver = AppScreenSaver) {
         mutableStateOf<AppScreen>(AppScreen.Home)
@@ -246,6 +249,19 @@ fun AppNavigation(
     var isLoggingOut by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(session) {
+        if (session == null) {
+            detailBackStack = emptyList()
+            returnToDetailId = null
+            inventoryTabIndex = 0
+            inventorySearchQuery = ""
+            inventoryReproductiveStatus = null
+            inventoryLifeStage = null
+            currentScreen = AppScreen.Home
+            errorMessage = null
+        }
+    }
 
     // Tocar un aviso de destete abre la ficha del cordero, solo si es del rancho de la sesión activa.
     LaunchedEffect(weaningAlert, session) {
@@ -407,22 +423,17 @@ fun AppNavigation(
                         { ranchId -> withContext(Dispatchers.IO) { useCase.summary(ranchId) } }
                     },
                     onLogoutClick = {
-                        if (!isLoggingOut) {
+                        if (onLogoutClick != null) {
+                            onLogoutClick()
+                        } else if (!isLoggingOut) {
                             isLoggingOut = true
                             scope.launch {
                                 try {
-                                    withContext(Dispatchers.IO) { authRepository.logout() }
-                                    onResetAnimalSaveState()
-                                    onResetBirthSaveState()
-                                    onSessionChange(null)
-                                    detailBackStack = emptyList()
-                                    returnToDetailId = null
-                                    inventoryTabIndex = 0
-                                    inventorySearchQuery = ""
-                                    inventoryReproductiveStatus = null
-                                    inventoryLifeStage = null
-                                    currentScreen = AppScreen.Home
-                                    errorMessage = null
+                                    performLogout(authRepository) {
+                                        onResetAnimalSaveState()
+                                        onResetBirthSaveState()
+                                        onSessionChange(null)
+                                    }
                                 } finally {
                                     isLoggingOut = false
                                 }

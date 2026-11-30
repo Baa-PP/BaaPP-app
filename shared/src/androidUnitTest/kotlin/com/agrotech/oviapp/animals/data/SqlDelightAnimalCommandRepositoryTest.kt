@@ -597,4 +597,44 @@ class SqlDelightAnimalCommandRepositoryTest {
         )
         assertIs<AnimalSaveResult.ValidationError>(repository.saveAnimalOffline(femaleStud))
     }
+
+    @Test
+    fun testPaddedUsernameAuthorizesAndNormalizesAccountIdOnOfflineSave() = runTest {
+        val paddedStorage = object : SessionStorage {
+            private var session: AuthSession? = AuthSession(
+                accessToken = "tok",
+                username = " alice ",
+                role = "OWNER",
+                ranchId = "ranch-pad",
+                sessionId = "s-pad"
+            )
+            override fun saveSession(session: AuthSession) { this.session = session }
+            override fun getSession(): AuthSession? = session
+            override fun clearSession() { session = null }
+            override fun hasSession(): Boolean = session != null
+            override fun updateSessionIfMatches(
+                expectedSessionId: String,
+                expectedRefreshToken: String?,
+                expectedAccessToken: String?,
+                transform: (AuthSession) -> AuthSession
+            ): Boolean = false
+            override fun clearSessionIfMatches(
+                expectedSessionId: String,
+                expectedRefreshToken: String?,
+                expectedAccessToken: String?
+            ): Boolean = false
+        }
+        val paddedRepo = SqlDelightAnimalCommandRepository(database = database, sessionStorage = paddedStorage)
+        val form = AnimalFormState(
+            ranchId = "ranch-pad",
+            folioInterno = "PAD-1",
+            color = "Blanco",
+            birthDate = "2025-01-01"
+        )
+        assertIs<AnimalSaveResult.Success>(paddedRepo.saveAnimalOffline(form))
+
+        val queue = com.agrotech.oviapp.sync.PendingSyncQueue(database)
+        assertEquals(1L, queue.pendingCountForAccount("alice"))
+        assertEquals(1L, queue.pendingCountForAccount(" alice "))
+    }
 }

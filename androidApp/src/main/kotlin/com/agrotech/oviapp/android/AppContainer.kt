@@ -10,7 +10,9 @@ import com.agrotech.oviapp.auth.data.AndroidEncryptedSessionStorage
 import com.agrotech.oviapp.auth.data.KtorAuthService
 import com.agrotech.oviapp.auth.data.TokenRefreshInterceptor
 import com.agrotech.oviapp.auth.domain.AuthRepository
+import com.agrotech.oviapp.auth.domain.AuthService
 import com.agrotech.oviapp.auth.domain.AuthSession
+import com.agrotech.oviapp.auth.domain.SessionAuthorizationGuard
 import com.agrotech.oviapp.auth.domain.SessionStorage
 import com.agrotech.oviapp.births.data.SqlDelightBirthEventRepository
 import com.agrotech.oviapp.births.domain.repository.BirthEventRepository
@@ -25,6 +27,7 @@ import com.agrotech.oviapp.sync.PendingSyncQueue
 import com.agrotech.oviapp.sync.SyncBatchAuth
 import com.agrotech.oviapp.sync.SyncOutcome
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,9 +37,34 @@ import kotlinx.coroutines.withContext
  * Raíz de composición única del proceso: comparte un único SqlDriver (WAL), OviAppDatabase,
  * SessionStorage cifrado, HttpClient autenticado y syncGate entre UI y Workers.
  */
-class AppContainer(context: Context) {
-    private val appContext = context.applicationContext
+class AppContainer internal constructor(
+    private val createDatabaseDriver: () -> SqlDriver,
+    private val createSessionStorage: () -> SessionStorage,
+    private val createAuthService: () -> AuthService,
+    private val createHttpClient: (SessionStorage) -> HttpClient,
+    private val deleteSessionPrefs: () -> Boolean,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val apiBaseUrl: String = AppConfig.apiBaseUrl,
+) {
+    constructor(context: Context) : this(appContext = context.applicationContext, marker = false)
+
+    private constructor(appContext: Context, @Suppress("UNUSED_PARAMETER") marker: Boolean) : this(
+        createDatabaseDriver = { DatabaseDriverFactory(appContext).createDriver() },
+        createSessionStorage = { AndroidEncryptedSessionStorage(appContext) },
+        createAuthService = { KtorAuthService(AppConfig.apiBaseUrl) },
+        createHttpClient = { storage ->
+            TokenRefreshInterceptor.createAuthenticatedClient(
+                sessionStorage = storage,
+                baseUrl = AppConfig.apiBaseUrl,
+            )
+        },
+        deleteSessionPrefs = {
+            appContext.deleteSharedPreferences(SECURE_SESSION_PREFS_NAME)
+        },
+    )
+
     private val lock = Any()
+    private val sessionLock = Any()
     private val syncGate = Mutex()
 
     @Volatile
@@ -67,8 +95,8 @@ class AppContainer(context: Context) {
     private var cachedRanchSummary: RanchSummaryUseCase? = null
 
     fun sessionStorage(): SessionStorage =
-        cachedSessionStorage ?: synchronized(lock) {
-            cachedSessionStorage ?: AndroidEncryptedSessionStorage(appContext)
+        cachedSessionStorage ?: synchronized(sessionLock) {
+            cachedSessionStorage ?: createSessionStorage()
                 .also { cachedSessionStorage = it }
         }
 
@@ -76,17 +104,14 @@ class AppContainer(context: Context) {
 
     private fun httpClient(): HttpClient =
         cachedHttpClient ?: synchronized(lock) {
-            cachedHttpClient ?: TokenRefreshInterceptor.createAuthenticatedClient(
-                sessionStorage = sessionStorage(),
-                baseUrl = AppConfig.apiBaseUrl,
-            ).also { cachedHttpClient = it }
+            cachedHttpClient ?: createHttpClient(sessionStorage())
+                .also { cachedHttpClient = it }
         }
 
     fun database(): OviAppDatabase =
         cachedDatabase ?: synchronized(lock) {
             cachedDatabase ?: run {
-                val driver = cachedDriver ?: DatabaseDriverFactory(appContext)
-                    .createDriver()
+                val driver = cachedDriver ?: createDatabaseDriver()
                     .also { cachedDriver = it }
                 OviAppDatabase(driver).also { cachedDatabase = it }
             }
@@ -97,21 +122,21 @@ class AppContainer(context: Context) {
         val storage = sessionStorage()
         return synchronized(lock) {
             val auth = cachedAuthRepository ?: AuthRepository(
-                authService = KtorAuthService(AppConfig.apiBaseUrl),
+                authService = createAuthService(),
                 sessionStorage = storage,
             ).also { cachedAuthRepository = it }
             val inventory = cachedInventoryRepository ?: SqlDelightAnimalInventoryRepository(
                 database = db,
-                ioDispatcher = Dispatchers.IO,
+                ioDispatcher = ioDispatcher,
             ).also { cachedInventoryRepository = it }
             val command = cachedCommandRepository ?: SqlDelightAnimalCommandRepository(
                 database = db,
-                ioDispatcher = Dispatchers.IO,
+                ioDispatcher = ioDispatcher,
                 sessionStorage = storage,
             ).also { cachedCommandRepository = it }
             val births = cachedBirthEventRepository ?: SqlDelightBirthEventRepository(
                 database = db,
-                ioDispatcher = Dispatchers.IO,
+                ioDispatcher = ioDispatcher,
                 sessionStorage = storage,
             ).also { cachedBirthEventRepository = it }
             val summary = cachedRanchSummary ?: RanchSummaryUseCase(db)
@@ -126,17 +151,17 @@ class AppContainer(context: Context) {
     }
 
     suspend fun syncNow(): SyncOutcome = syncGate.withLock {
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             val storage = sessionStorage()
-            val snapshotAccount = storage.getSession()?.username?.takeIf { it.isNotBlank() }
+            val snapshotAccount = SessionAuthorizationGuard.normalizeAccountId(storage.getSession()?.username)
                 ?: return@withContext SyncOutcome.NotAuthenticated
             val queue = PendingSyncQueue(database())
             val api = KtorSyncBatchApi.withAuth(
                 httpClient = httpClient(),
-                baseUrl = AppConfig.apiBaseUrl,
+                baseUrl = apiBaseUrl,
             ) {
                 val session = storage.getSession()
-                val currentAccount = session?.username?.takeIf { it.isNotBlank() }
+                val currentAccount = SessionAuthorizationGuard.normalizeAccountId(session?.username)
                 if (session != null && currentAccount == snapshotAccount) {
                     SyncBatchAuth(accessToken = session.accessToken, ranchId = session.ranchId)
                 } else {
@@ -151,65 +176,87 @@ class AppContainer(context: Context) {
                 isAuthenticated = {
                     val session = storage.getSession()
                     !session?.accessToken.isNullOrBlank() &&
-                        session?.username?.takeIf { it.isNotBlank() } == snapshotAccount
+                        SessionAuthorizationGuard.normalizeAccountId(session?.username) == snapshotAccount
                 },
             )
         }
     }
 
     suspend fun claimUnownedPendingForAccount(expectedAccountId: String): Long = syncGate.withLock {
-        withContext(Dispatchers.IO) {
-            val currentAccount = sessionStorage().getSession()?.username?.takeIf { it.isNotBlank() }
-            if (currentAccount != expectedAccountId) {
+        val normalizedExpected = SessionAuthorizationGuard.normalizeAccountId(expectedAccountId)
+            ?: return@withLock 0L
+        withContext(ioDispatcher) {
+            val currentAccount = SessionAuthorizationGuard.normalizeAccountId(sessionStorage().getSession()?.username)
+            if (currentAccount != normalizedExpected) {
                 return@withContext 0L
             }
-            PendingSyncQueue(database()).claimUnownedPendingForAccount(expectedAccountId)
+            PendingSyncQueue(database()).claimUnownedPendingForAccount(normalizedExpected)
         }
     }
 
-    suspend fun registerDeviceToken(request: DeviceTokenRequest) = syncGate.withLock {
-        withContext(Dispatchers.IO) {
-            val storage = sessionStorage()
+    internal fun currentAccountKey(): String? =
+        currentSession()?.let(::resolveAccountKey)
+
+    suspend fun registerDeviceToken(
+        request: DeviceTokenRequest,
+        expectedAccountId: String,
+        isGenerationCurrent: suspend () -> Boolean = { true },
+    ): String? = syncGate.withLock {
+        val expected = expectedAccountId.trim().takeIf { it.isNotEmpty() }
+            ?: return@withLock null
+        withContext(ioDispatcher) {
+            if (!isGenerationCurrent()) return@withContext null
+            val liveSession = sessionStorage().getSession() ?: return@withContext null
+            val token = liveSession.accessToken.takeIf { it.isNotBlank() } ?: return@withContext null
+            val liveAccount = resolveAccountKey(liveSession) ?: return@withContext null
+            if (liveAccount != expected) return@withContext null
+            if (!isGenerationCurrent()) return@withContext null
             KtorDeviceTokenApi(
                 httpClient = httpClient(),
-                baseUrl = AppConfig.apiBaseUrl,
-                accessToken = { storage.getSession()?.accessToken },
+                baseUrl = apiBaseUrl,
+                accessToken = { token },
             ).register(request)
+            liveAccount
         }
     }
 
     /**
      * Espera bajo syncGate a que terminen peticiones HTTP en vuelo antes de cerrar el HttpClient
-     * y descartar cachés dependientes de sesión.
+     * autenticado; mantiene vivo [cachedAuthRepository] para que el siguiente login siga operativo.
      */
     suspend fun resetSessionCache() = syncGate.withLock {
-        val (clientToClose, authToClose) = synchronized(lock) {
-            cachedSessionStorage = null
+        val clientToClose = synchronized(lock) {
             cachedCommandRepository = null
             cachedBirthEventRepository = null
-            val client = cachedHttpClient.also { cachedHttpClient = null }
-            val auth = cachedAuthRepository.also { cachedAuthRepository = null }
-            client to auth
+            cachedHttpClient.also { cachedHttpClient = null }
         }
-        withContext(Dispatchers.IO) {
+        synchronized(sessionLock) {
+            cachedSessionStorage = null
+        }
+        withContext(ioDispatcher) {
             clientToClose?.close()
-            authToClose?.close()
         }
     }
 
     suspend fun resetEncryptedSessionStorage(): Boolean = syncGate.withLock {
         val (clientToClose, authToClose) = synchronized(lock) {
-            cachedSessionStorage = null
             cachedCommandRepository = null
             cachedBirthEventRepository = null
             val client = cachedHttpClient.also { cachedHttpClient = null }
             val auth = cachedAuthRepository.also { cachedAuthRepository = null }
             client to auth
         }
-        withContext(Dispatchers.IO) {
-            clientToClose?.close()
-            authToClose?.close()
-            appContext.deleteSharedPreferences(SECURE_SESSION_PREFS_NAME)
+        withContext(ioDispatcher) {
+            try {
+                clientToClose?.close()
+            } finally {
+                authToClose?.close()
+            }
+            // Invalida el caché y borra las preferencias en el mismo candado que sessionStorage().
+            synchronized(sessionLock) {
+                cachedSessionStorage = null
+                deleteSessionPrefs()
+            }
         }
     }
 
@@ -219,6 +266,9 @@ class AppContainer(context: Context) {
 
         @Volatile
         private var fallbackContainer: AppContainer? = null
+
+        internal fun resolveAccountKey(session: AuthSession): String? =
+            session.username.trim().ifEmpty { session.sessionId.trim() }.takeIf { it.isNotEmpty() }
 
         fun from(context: Context): AppContainer {
             val app = context.applicationContext

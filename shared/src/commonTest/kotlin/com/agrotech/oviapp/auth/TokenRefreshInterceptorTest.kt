@@ -1017,4 +1017,76 @@ class TokenRefreshInterceptorTest {
         assertEquals("Bearer explicit-caller-token", observedAuth)
         assertNull(observedRanch, "Explicit Authorization request must never inject live X-Active-Ranch-Id from storage")
     }
+
+    @Test
+    fun testExplicitAuthorizationHeaderDoesNotInjectLiveCredentialsOnCrossOriginReturnRedirect() = runTest {
+        val storage = FakeSessionStorage()
+        storage.saveSession(
+            AuthSession(
+                accessToken = "live-session-token",
+                refreshToken = "live-refresh",
+                username = "other_user",
+                role = "OWNER",
+                ranchId = "ranch-live",
+                sessionId = "sess-live"
+            )
+        )
+
+        var refreshCalled = false
+        val observedHops = mutableListOf<Triple<String, String?, String?>>()
+        val apiEngine = MockEngine { request ->
+            observedHops += Triple(
+                request.url.host,
+                request.headers[HttpHeaders.Authorization],
+                request.headers[TokenRefreshInterceptor.HEADER_ACTIVE_RANCH_ID]
+            )
+            when (request.url.host) {
+                "api.baapp.mx" -> if (request.url.encodedPath == "/api/v1/sync/batch") {
+                    respond(
+                        content = "",
+                        status = HttpStatusCode.Found,
+                        headers = headersOf(HttpHeaders.Location, "https://cdn.external.com/bounce")
+                    )
+                } else {
+                    respond("""{"ok":true}""", HttpStatusCode.OK)
+                }
+                "cdn.external.com" -> respond(
+                    content = "",
+                    status = HttpStatusCode.Found,
+                    headers = headersOf(HttpHeaders.Location, "https://api.baapp.mx/api/v1/sync/return")
+                )
+                else -> respond("", HttpStatusCode.NotFound)
+            }
+        }
+
+        val client = HttpClient(apiEngine) {
+            install(ContentNegotiation) { json(json) }
+        }
+        val refreshClient = HttpClient(MockEngine { _ ->
+            refreshCalled = true
+            respond("""{"accessToken":"new-token"}""", HttpStatusCode.OK)
+        }) {
+            install(ContentNegotiation) { json(json) }
+        }
+        TokenRefreshInterceptor(
+            sessionStorage = storage,
+            baseUrl = "https://api.baapp.mx/api/v1",
+            refreshClient = refreshClient
+        ).attachTo(client)
+
+        val response = client.get("https://api.baapp.mx/api/v1/sync/batch") {
+            header(HttpHeaders.Authorization, "Bearer explicit-caller-token")
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertFalse(refreshCalled, "Refresh must not be triggered for explicit caller auth bounce")
+        assertEquals(
+            listOf<Triple<String, String?, String?>>(
+                Triple("api.baapp.mx", "Bearer explicit-caller-token", null),
+                Triple("cdn.external.com", null, null),
+                Triple("api.baapp.mx", null, null)
+            ),
+            observedHops
+        )
+    }
 }

@@ -66,7 +66,7 @@ class SqlDelightAnimalCommandRepository(
     private val syncQueue = PendingSyncQueue(
         database = database,
         nowMillis = clockMillis,
-        currentAccountId = { sessionStorage.getSession()?.username?.takeIf { it.isNotBlank() } },
+        currentAccountId = { SessionAuthorizationGuard.normalizeAccountId(sessionStorage.getSession()?.username) },
     )
 
     private class SessionChangedDuringSaveException : Exception()
@@ -208,7 +208,9 @@ class SqlDelightAnimalCommandRepository(
                         accountId = capturedAccountId,
                     ) {
                         val live = sessionStorage.getSession()
-                        if (live?.username != capturedAccountId || live.sessionId != auth.sessionId) {
+                        if (SessionAuthorizationGuard.normalizeAccountId(live?.username) != capturedAccountId ||
+                            live?.sessionId != auth.sessionId
+                        ) {
                             throw SessionChangedDuringSaveException()
                         }
                         queries.updateAnimalFormFields(
@@ -270,7 +272,9 @@ class SqlDelightAnimalCommandRepository(
                         accountId = capturedAccountId,
                     ) {
                         val live = sessionStorage.getSession()
-                        if (live?.username != capturedAccountId || live.sessionId != auth.sessionId) {
+                        if (SessionAuthorizationGuard.normalizeAccountId(live?.username) != capturedAccountId ||
+                            live?.sessionId != auth.sessionId
+                        ) {
                             throw SessionChangedDuringSaveException()
                         }
                         queries.insertAnimal(

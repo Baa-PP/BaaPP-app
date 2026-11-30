@@ -211,6 +211,24 @@ class PendingSyncQueueTest {
         assertEquals(0L, unconfiguredQueue.pendingCount())
     }
 
+    @Test
+    fun pendingForAccountAndCountNormalizePaddedAccountIds() {
+        val trimmedQueue = PendingSyncQueue(database, nowMillis = { nowMillis }, currentAccountId = { "alice" })
+        val paddedQueue = PendingSyncQueue(database, nowMillis = { nowMillis + 1 }, currentAccountId = { " alice " })
+        val otherQueue = PendingSyncQueue(database, nowMillis = { nowMillis + 2 }, currentAccountId = { "bob" })
+
+        val m1 = trimmedQueue.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.CREATE, "{}") {}
+        val m2 = paddedQueue.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.UPDATE, "{}") {}
+        otherQueue.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.CREATE, "{}") {}
+
+        assertEquals(listOf(m1.mutationId, m2.mutationId), queue.pendingForAccount(" alice ").map { it.mutationId })
+        assertEquals(listOf(m1.mutationId, m2.mutationId), queue.pendingForAccount("alice").map { it.mutationId })
+        assertEquals(2L, queue.pendingCountForAccount(" alice "))
+        assertEquals(2L, queue.pendingCountForAccount("alice"))
+        assertTrue(queue.pendingForAccount("   ").isEmpty())
+        assertEquals(0L, queue.pendingCountForAccount("   "))
+    }
+
     private fun insertWeight(id: String) {
         database.oviAppDatabaseQueries.insertWeightMeasurement(
             id = id,

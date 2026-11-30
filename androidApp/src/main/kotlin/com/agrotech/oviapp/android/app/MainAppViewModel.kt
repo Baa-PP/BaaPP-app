@@ -20,6 +20,7 @@ import com.agrotech.oviapp.animals.domain.repository.AnimalCommandRepository
 import com.agrotech.oviapp.animals.domain.repository.AnimalInventoryRepository
 import com.agrotech.oviapp.auth.domain.AuthRepository
 import com.agrotech.oviapp.auth.domain.AuthSession
+import com.agrotech.oviapp.auth.domain.SessionAuthorizationGuard
 import com.agrotech.oviapp.births.domain.model.BirthEventDraft
 import com.agrotech.oviapp.births.domain.model.BirthSaveResult
 import com.agrotech.oviapp.births.domain.repository.BirthEventRepository
@@ -27,8 +28,10 @@ import com.agrotech.oviapp.notifications.WeaningAlert
 import com.agrotech.oviapp.summary.RanchSummaryUseCase
 import com.agrotech.oviapp.sync.SyncOutcome
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -53,6 +56,8 @@ class MainAppViewModel(
     var unownedPendingSyncCount by mutableLongStateOf(0L)
         private set
     var isSyncing by mutableStateOf(false)
+        private set
+    var isLoggingOut by mutableStateOf(false)
         private set
     var syncFeedback by mutableStateOf<String?>(null)
         private set
@@ -95,10 +100,29 @@ class MainAppViewModel(
     fun updateSession(newSession: AuthSession?) {
         val previous = currentSession
         currentSession = newSession
-        if (previous?.username != newSession?.username) {
+        if (SessionAuthorizationGuard.normalizeAccountId(previous?.username) !=
+            SessionAuthorizationGuard.normalizeAccountId(newSession?.username)
+        ) {
             refreshPendingSyncCount()
         }
         onSessionChanged(previous, newSession)
+    }
+
+    fun logout() {
+        val ready = state as? InitialState.Ready ?: return
+        if (synchronized(lifecycleLock) { isCleared } || isLoggingOut) return
+        isLoggingOut = true
+        viewModelScope.launch {
+            try {
+                performLogout(ready.dependencies.authRepository) {
+                    resetAnimalSaveState()
+                    resetBirthSaveState()
+                    updateSession(null)
+                }
+            } finally {
+                isLoggingOut = false
+            }
+        }
     }
 
     fun openWeaningAlert(alert: WeaningAlert) {
@@ -124,7 +148,11 @@ class MainAppViewModel(
      */
     private fun onSessionChanged(previous: AuthSession?, current: AuthSession?) {
         val context = getApplication<Application>()
-        val userLeft = previous != null && (current == null || current.username != previous.username)
+        val userLeft = previous != null && (
+            current == null ||
+                SessionAuthorizationGuard.normalizeAccountId(current.username) !=
+                SessionAuthorizationGuard.normalizeAccountId(previous.username)
+            )
         val pending = sessionWork
         sessionWork = viewModelScope.launch {
             pending?.join()
@@ -182,11 +210,11 @@ class MainAppViewModel(
     }
 
     fun claimUnownedPendingMutations() {
-        val accountId = currentSession?.username?.takeIf { it.isNotBlank() } ?: return
+        val accountId = SessionAuthorizationGuard.normalizeAccountId(currentSession?.username) ?: return
         val context = getApplication<Application>()
         viewModelScope.launch {
             val claimed = OfflineSyncDependencies.claimUnownedPendingForAccount(context, accountId)
-            if (currentSession?.username == accountId) {
+            if (SessionAuthorizationGuard.normalizeAccountId(currentSession?.username) == accountId) {
                 refreshPendingSyncCount()
                 if (claimed > 0L) {
                     OfflineSyncWorker.enqueueOnReconnect(context)
@@ -198,14 +226,14 @@ class MainAppViewModel(
 
     private fun refreshPendingSyncCount() {
         if (synchronized(lifecycleLock) { isCleared } || state !is InitialState.Ready) return
-        val expectedAccountId = currentSession?.username
+        val expectedAccountId = SessionAuthorizationGuard.normalizeAccountId(currentSession?.username)
         val generation = ++pendingCountRefreshGeneration
         viewModelScope.launch {
             val (accountCount, unownedCount) = withContext(Dispatchers.IO) {
                 appContainer.pendingSyncCounts(expectedAccountId)
             }
             if (!synchronized(lifecycleLock) { isCleared } &&
-                currentSession?.username == expectedAccountId &&
+                SessionAuthorizationGuard.normalizeAccountId(currentSession?.username) == expectedAccountId &&
                 pendingCountRefreshGeneration == generation
             ) {
                 pendingSyncCount = accountCount
@@ -373,6 +401,17 @@ internal fun shouldRefreshPendingSyncCount(wasRunning: Boolean, states: List<Wor
     val isRunning = WorkInfo.State.RUNNING in states
     val succeeded = WorkInfo.State.SUCCEEDED in states
     return (wasRunning && !isRunning) || succeeded
+}
+
+internal suspend fun performLogout(
+    authRepository: AuthRepository,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    onSessionCleared: () -> Unit,
+) {
+    withContext(NonCancellable) {
+        withContext(ioDispatcher) { authRepository.logout() }
+        onSessionCleared()
+    }
 }
 
 private const val WEANING_ALERT_KEY = "pending_weaning_alert"

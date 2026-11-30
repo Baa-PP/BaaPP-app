@@ -9,6 +9,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.agrotech.oviapp.android.AppContainer
 import com.agrotech.oviapp.notifications.DeviceTokenRegistration
 import java.util.concurrent.TimeUnit
 
@@ -23,7 +24,7 @@ class DeviceTokenWorker(context: Context, params: WorkerParameters) : CoroutineW
         }
         val accountId = session
             ?.takeIf { it.accessToken.isNotBlank() }
-            ?.let { it.username.ifBlank { it.sessionId } }
+            ?.let(AppContainer::resolveAccountKey)
         return when (Notifications.registrar(applicationContext).registerIfNeeded(accountId)) {
             is DeviceTokenRegistration.RetryLater -> Result.retry()
             else -> Result.success()

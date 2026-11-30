@@ -19,6 +19,9 @@ sealed interface SessionAuthorizationResult {
  * Guard compartido para escrituras offline con control RBAC y aislamiento por rancho.
  */
 object SessionAuthorizationGuard {
+    fun normalizeAccountId(accountId: String?): String? =
+        accountId?.trim()?.takeIf { it.isNotEmpty() }
+
     fun authorizeWrite(
         sessionStorage: SessionStorage,
         targetRanchId: String,
@@ -28,7 +31,8 @@ object SessionAuthorizationGuard {
         deniedRanchMessage: String,
     ): SessionAuthorizationResult {
         val session = sessionStorage.getSession()
-        val accountId = session?.username?.takeIf { it.isNotBlank() }
+            ?: return SessionAuthorizationResult.DeniedPermission(missingSessionMessage)
+        val accountId = normalizeAccountId(session.username)
             ?: return SessionAuthorizationResult.DeniedPermission(missingSessionMessage)
 
         val capabilities = RanchAccessPolicy.resolveCapabilities(session)

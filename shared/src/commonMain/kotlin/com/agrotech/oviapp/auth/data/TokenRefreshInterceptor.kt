@@ -81,11 +81,16 @@ class TokenRefreshInterceptor(
             val capturedSession = if (matchesOrigin && !isAuthEndpoint) currentSessionForHop else null
             val existingProvenance = request.attributes.getOrNull(INJECTED_CREDENTIALS_KEY)
             val hasExplicitCallerAuth = request.headers.contains(HttpHeaders.Authorization) && existingProvenance == null
+            if (hasExplicitCallerAuth) {
+                request.attributes.put(EXPLICIT_CALLER_AUTH_KEY, true)
+            }
+            val isExplicitCallerAuth = hasExplicitCallerAuth ||
+                request.attributes.getOrNull(EXPLICIT_CALLER_AUTH_KEY) == true
             if (existingInitiatingSessionId == null && capturedSession != null) {
                 val callerTokenMatchesSession = request.headers[HttpHeaders.Authorization]
                     ?.removePrefix("Bearer ")
                     ?.trim() == capturedSession.accessToken
-                if (!hasExplicitCallerAuth || callerTokenMatchesSession) {
+                if (!isExplicitCallerAuth || callerTokenMatchesSession) {
                     request.attributes.put(INITIATING_SESSION_ID_KEY, capturedSession.sessionId)
                 }
             }
@@ -99,7 +104,7 @@ class TokenRefreshInterceptor(
             } else if (!isAuthEndpoint) {
                 val generationMatches = capturedSession != null &&
                     (existingProvenance == null || existingProvenance.sessionId == capturedSession.sessionId)
-                if (generationMatches && !hasExplicitCallerAuth) {
+                if (generationMatches && !isExplicitCallerAuth) {
                     if (!request.headers.contains(HttpHeaders.Authorization) && capturedSession!!.accessToken.isNotBlank()) {
                         request.header(HttpHeaders.Authorization, "Bearer ${capturedSession.accessToken}")
                         request.attributes.put(
@@ -274,6 +279,8 @@ class TokenRefreshInterceptor(
             AttributeKey<String>("TokenRefreshInitiatingSessionId")
         private val INJECTED_CREDENTIALS_KEY =
             AttributeKey<InjectedCredentials>("TokenRefreshInjectedCredentials")
+        private val EXPLICIT_CALLER_AUTH_KEY =
+            AttributeKey<Boolean>("OviExplicitCallerAuth")
 
         fun createDefaultRefreshClient(): HttpClient = OviHttpClientFactory.createJsonClient()
 

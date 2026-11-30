@@ -133,6 +133,46 @@ class DeviceTokenRegistrarTest {
         assertTrue(api.sent.isEmpty())
     }
 
+    @Test
+    fun skippedAccountBoundSendDoesNotRecordRegisteredAccount() = runTest {
+        val store = InMemoryDeviceTokenStore()
+        val skippingApi = object : DeviceTokenApi {
+            override suspend fun register(request: DeviceTokenRequest) = Unit
+            override suspend fun registerForAccount(
+                request: DeviceTokenRequest,
+                expectedAccountId: String,
+                isGenerationCurrent: suspend () -> Boolean,
+            ): String? = null
+        }
+        val registrar = DeviceTokenRegistrar(skippingApi, store)
+        registrar.onNewToken("token-1")
+
+        val result = registrar.registerIfNeeded(accountId = " user-a ")
+
+        assertIs<DeviceTokenRegistration.NotLoggedIn>(result)
+        assertNull(store.registeredAccount)
+        assertNull(store.registeredToken)
+    }
+
+    @Test
+    fun accountSwitchDuringInFlightSendDoesNotRecordStaleRegisteredAccount() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val api = FakeDeviceTokenApi(gate = gate)
+        val store = InMemoryDeviceTokenStore()
+        var liveAccount: String? = "user-a"
+        val registrar = DeviceTokenRegistrar(api, store, currentAccountId = { liveAccount })
+        registrar.onNewToken("token-1")
+
+        val inFlight = async { registrar.registerIfNeeded(accountId = "user-a") }
+        testScheduler.runCurrent()
+        liveAccount = "user-b"
+        gate.complete(Unit)
+
+        assertIs<DeviceTokenRegistration.NotLoggedIn>(inFlight.await())
+        assertNull(store.registeredAccount)
+        assertNull(store.registeredToken)
+    }
+
     private class FakeDeviceTokenApi(
         private var failuresBeforeSuccess: Int = 0,
         private var gate: CompletableDeferred<Unit>? = null,

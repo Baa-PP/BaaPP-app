@@ -27,6 +27,20 @@ data class DeviceTokenRequest(
 
 interface DeviceTokenApi {
     suspend fun register(request: DeviceTokenRequest)
+
+    /**
+     * Envía el registro ligado a [expectedAccountId]. Devuelve la cuenta real que envió la petición,
+     * o null si la generación/sesión cambió antes de enviar y se omitió la llamada.
+     */
+    suspend fun registerForAccount(
+        request: DeviceTokenRequest,
+        expectedAccountId: String,
+        isGenerationCurrent: suspend () -> Boolean = { true },
+    ): String? {
+        if (!isGenerationCurrent()) return null
+        register(request)
+        return expectedAccountId
+    }
 }
 
 /**
@@ -65,6 +79,7 @@ sealed interface DeviceTokenRegistration {
 class DeviceTokenRegistrar(
     private val api: DeviceTokenApi,
     private val store: DeviceTokenStore,
+    private val currentAccountId: (() -> String?)? = null,
 ) {
     fun onNewToken(token: String) {
         store.pendingToken = token
@@ -86,27 +101,43 @@ class DeviceTokenRegistrar(
      */
     suspend fun registerIfNeeded(accountId: String?): DeviceTokenRegistration {
         val token = store.pendingToken ?: return DeviceTokenRegistration.NoToken
-        if (accountId == null) return DeviceTokenRegistration.NotLoggedIn
+        val capturedAccount = accountId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return DeviceTokenRegistration.NotLoggedIn
         // La marca y la generación se leen bajo el candado: si hay un logout esperando, corre antes y esta
         // revisión ya ve la marca borrada (si no, el siguiente usuario creería que ya está registrado).
         val generation = sessionLock.withLock {
-            if (token == store.registeredToken && accountId == store.registeredAccount) {
+            if (token == store.registeredToken && capturedAccount == store.registeredAccount) {
                 return DeviceTokenRegistration.AlreadyRegistered
             }
             store.sessionGeneration
         }
         return try {
-            api.register(DeviceTokenRequest(token = token))
-            // Si hubo logout mientras viajaba la petición, ese registro era del usuario anterior:
-            // no se marca, para que el siguiente usuario sí registre el celular. La revisión y la
-            // escritura van bajo el mismo candado que onLogout, así un logout no puede colarse entre ellas.
-            sessionLock.withLock {
-                if (store.sessionGeneration == generation) {
-                    store.registeredAccount = accountId
+            val sendingAccount = api.registerForAccount(
+                request = DeviceTokenRequest(token = token),
+                expectedAccountId = capturedAccount,
+                isGenerationCurrent = {
+                    sessionLock.withLock { store.sessionGeneration == generation }
+                },
+            )?.trim()?.takeIf { it.isNotEmpty() }
+                ?: return DeviceTokenRegistration.NotLoggedIn
+            if (sendingAccount != capturedAccount) {
+                return DeviceTokenRegistration.NotLoggedIn
+            }
+            // Si hubo logout o cambio de cuenta mientras viajaba la petición, no se marca como registrada.
+            val recorded = sessionLock.withLock {
+                val liveMatches = currentAccountId?.let { provider ->
+                    runCatching { provider()?.trim()?.takeIf { it.isNotEmpty() } == capturedAccount }
+                        .getOrDefault(false)
+                } ?: true
+                if (store.sessionGeneration == generation && liveMatches) {
+                    store.registeredAccount = capturedAccount
                     store.registeredToken = token
+                    true
+                } else {
+                    false
                 }
             }
-            DeviceTokenRegistration.Registered
+            if (recorded) DeviceTokenRegistration.Registered else DeviceTokenRegistration.NotLoggedIn
         } catch (cancellation: kotlinx.coroutines.CancellationException) {
             throw cancellation
         } catch (failure: Exception) {
