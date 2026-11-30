@@ -85,6 +85,10 @@ class IncrementalPullEngine internal constructor(
             return@withLock PullOutcome.NothingNew
         }
 
+        if (!isAuthenticated()) {
+            return@withLock PullOutcome.NotAuthenticated
+        }
+
         database.transactionWithResult {
             val pendingAnimalIds = collectPendingAnimalIds()
             var upserted = 0
