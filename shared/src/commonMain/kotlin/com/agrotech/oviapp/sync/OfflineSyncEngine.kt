@@ -149,9 +149,13 @@ class OfflineSyncEngine internal constructor(
                 if (syncedIds.isNotEmpty()) {
                     queue.markSynced(syncedIds)
                     totalSynced += syncedIds.size
-                    onPhotoSynced?.let { cleanup ->
-                        for (mutation in chunk) {
-                            if (mutation.mutationId in syncedIds) {
+                    for (idx in chunk.indices) {
+                        val mutation = chunk[idx]
+                        if (mutation.mutationId !in syncedIds) continue
+                        val sentPayload = dtoList[idx].payload
+                        val persisted = persistConfirmedPhotoKeyIfNeeded(mutation, sentPayload)
+                        if (persisted) {
+                            onPhotoSynced?.let { cleanup ->
                                 mutation.localPhotoPath?.takeIf { it.isNotBlank() }?.let { path ->
                                     runCatching { cleanup(path) }
                                 }
@@ -174,6 +178,22 @@ class OfflineSyncEngine internal constructor(
 
             SyncOutcome.Success(syncedCount = totalSynced, failedCount = totalFailed)
         }
+
+    private fun persistConfirmedPhotoKeyIfNeeded(
+        mutation: PendingMutation,
+        payload: JsonElement,
+    ): Boolean {
+        if (mutation.entityType != SyncEntityType.ANIMAL) return true
+        val obj = payload as? JsonObject ?: return true
+        val s3Key = (obj["photoS3Key"] ?: obj["s3Key"])?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() } ?: return true
+        val animalId = (obj["id"] ?: obj["animalId"])?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() } ?: return false
+        return runCatching {
+            queue.updateAnimalPhotoS3Key(animalId = animalId, photoS3Key = s3Key)
+            true
+        }.getOrDefault(false)
+    }
 
     private fun parsePayload(payloadJson: String): JsonElement =
         try {

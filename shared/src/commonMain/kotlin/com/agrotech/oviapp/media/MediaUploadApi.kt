@@ -9,6 +9,7 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
@@ -77,6 +78,9 @@ class KtorMediaUploadApi(
         }
 
         val bodyText = response.bodyAsText()
+        if (response.status == HttpStatusCode.Unauthorized) {
+            throw MediaUploadAuthException("Sesión no autorizada para solicitar URL de subida (HTTP 401).")
+        }
         if (!response.status.isSuccess()) {
             throw MediaUploadHttpException(
                 statusCode = response.status.value,

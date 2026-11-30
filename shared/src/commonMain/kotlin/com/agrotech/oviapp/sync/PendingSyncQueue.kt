@@ -152,4 +152,8 @@ class PendingSyncQueue(
     fun updatePayloadJson(mutationId: String, payloadJson: String) {
         queries.updateSyncEventPayload(payloadJson = payloadJson, mutationId = mutationId)
     }
+
+    fun updateAnimalPhotoS3Key(animalId: String, photoS3Key: String) {
+        queries.updateAnimalPhotoS3Key(photoS3Key = photoS3Key, id = animalId)
+    }
 }
