@@ -1,0 +1,4 @@
+CREATE TABLE sync_watermarks (
+    ranch_id TEXT NOT NULL PRIMARY KEY,
+    last_pulled_updated_at TEXT NOT NULL
+);

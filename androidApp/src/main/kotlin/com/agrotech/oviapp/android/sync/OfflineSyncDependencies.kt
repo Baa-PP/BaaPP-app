@@ -12,9 +12,12 @@ import com.agrotech.oviapp.db.OviAppDatabase
 import com.agrotech.oviapp.media.KtorMediaUploadApi
 import com.agrotech.oviapp.photos.LocalPhotoRetentionManager
 import com.agrotech.oviapp.photos.PhotoCompressionConfig
+import com.agrotech.oviapp.sync.IncrementalPullEngine
 import com.agrotech.oviapp.sync.KtorSyncBatchApi
+import com.agrotech.oviapp.sync.KtorSyncPullApi
 import com.agrotech.oviapp.sync.OfflineSyncEngine
 import com.agrotech.oviapp.sync.PendingSyncQueue
+import com.agrotech.oviapp.sync.PullOutcome
 import com.agrotech.oviapp.sync.SyncOutcome
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.Dispatchers
@@ -141,18 +144,63 @@ object OfflineSyncDependencies {
         )
     }
 
+    private fun createPullEngineForAccount(appContext: Context, expectedAccount: String?): IncrementalPullEngine {
+        val storage = sessionStorage(appContext)
+        val db = database(appContext)
+        val client = httpClient(appContext)
+        val tokenProvider: suspend () -> String? = {
+            val session = storage.getSession()
+            val currentAccount = session?.username?.takeIf { it.isNotBlank() }
+            if (session != null && expectedAccount != null && currentAccount == expectedAccount) {
+                session.accessToken
+            } else {
+                null
+            }
+        }
+        return IncrementalPullEngine(
+            database = db,
+            api = KtorSyncPullApi(
+                httpClient = client,
+                baseUrl = apiBaseUrl,
+                accessToken = tokenProvider,
+            ),
+        )
+    }
+
     suspend fun syncNow(context: Context): SyncOutcome = syncGate.withLock {
         withContext(Dispatchers.IO) {
             val appContext = context.applicationContext
-            val snapshotAccount = activeAccountId(appContext)
+            val session = sessionStorage(appContext).getSession()
+            val snapshotAccount = session?.username?.takeIf { it.isNotBlank() }
                 ?: return@withContext SyncOutcome.NotAuthenticated
-            createEngineForAccount(appContext, snapshotAccount).syncPending(
-                isAuthenticated = {
-                    val session = sessionStorage(appContext).getSession()
-                    !session?.accessToken.isNullOrBlank() &&
-                        session?.username?.takeIf { it.isNotBlank() } == snapshotAccount
-                },
+            val snapshotRanchId = session.ranchId
+            val stillSameAccount: () -> Boolean = {
+                val current = sessionStorage(appContext).getSession()
+                !current?.accessToken.isNullOrBlank() &&
+                    current?.username?.takeIf { it.isNotBlank() } == snapshotAccount
+            }
+
+            val pushOutcome = createEngineForAccount(appContext, snapshotAccount).syncPending(
+                isAuthenticated = stillSameAccount,
             )
+
+            // Después de enviar mutaciones pendientes sin errores, traemos cambios del servidor (APP-23).
+            if (pushOutcome is SyncOutcome.NothingToSync ||
+                (pushOutcome is SyncOutcome.Success && pushOutcome.failedCount == 0)
+            ) {
+                val pullOutcome = createPullEngineForAccount(appContext, snapshotAccount).pullIncremental(
+                    ranchId = snapshotRanchId,
+                    isAuthenticated = stillSameAccount,
+                )
+                if (pullOutcome is PullOutcome.NotAuthenticated) {
+                    return@withContext SyncOutcome.NotAuthenticated
+                }
+                if (pullOutcome is PullOutcome.RetryLater && pushOutcome is SyncOutcome.NothingToSync) {
+                    return@withContext SyncOutcome.RetryLater(pullOutcome.reason, pullOutcome.cause)
+                }
+            }
+
+            pushOutcome
         }
     }
 
