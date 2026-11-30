@@ -153,7 +153,19 @@ class PendingSyncQueue(
         queries.updateSyncEventPayload(payloadJson = payloadJson, mutationId = mutationId)
     }
 
-    fun updateAnimalPhotoS3Key(animalId: String, photoS3Key: String) {
-        queries.updateAnimalPhotoS3Key(photoS3Key = photoS3Key, id = animalId)
+    fun markSyncedAndPersistAnimalPhotos(
+        mutationIds: Collection<String>,
+        animalPhotoUpdates: List<Triple<String, String, String>>,
+    ) {
+        database.transaction {
+            animalPhotoUpdates.forEach { (animalId, photoS3Key, occurredAt) ->
+                queries.updateAnimalPhotoS3Key(
+                    photoS3Key = photoS3Key,
+                    id = animalId,
+                    occurredAt = occurredAt,
+                )
+            }
+            mutationIds.forEach { queries.markSyncEventCompleted(it) }
+        }
     }
 }

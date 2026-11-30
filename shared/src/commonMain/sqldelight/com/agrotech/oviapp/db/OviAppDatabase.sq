@@ -166,7 +166,9 @@ WHERE mutation_id = :mutationId AND sync_status = 'PENDING';
 updateAnimalPhotoS3Key:
 UPDATE local_animals
 SET photo_s3_key = :photoS3Key
-WHERE id = :id;
+WHERE id = :id
+  AND updated_at <= :occurredAt
+  AND (photo_s3_key IS NULL OR photo_s3_key = :photoS3Key);
 
 -- Queries: local_animals (paginated & indexed)
 selectAnimalsByRanchPaged:

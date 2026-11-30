@@ -77,7 +77,6 @@ class KtorMediaUploadApi(
             setBody(json.encodeToString(request))
         }
 
-        val bodyText = response.bodyAsText()
         if (response.status == HttpStatusCode.Unauthorized) {
             throw MediaUploadAuthException("Sesión no autorizada para solicitar URL de subida (HTTP 401).")
         }
@@ -88,6 +87,7 @@ class KtorMediaUploadApi(
             )
         }
 
+        val bodyText = response.bodyAsText()
         return json.decodeFromString<PresignedUploadResponse>(bodyText)
     }
 

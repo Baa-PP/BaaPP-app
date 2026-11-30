@@ -147,15 +147,30 @@ class OfflineSyncEngine internal constructor(
 
                 val syncedIds = response.resolvedSyncedIds(sentIds)
                 if (syncedIds.isNotEmpty()) {
-                    queue.markSynced(syncedIds)
-                    totalSynced += syncedIds.size
+                    val animalPhotoUpdates = mutableListOf<Triple<String, String, String>>()
                     for (idx in chunk.indices) {
                         val mutation = chunk[idx]
                         if (mutation.mutationId !in syncedIds) continue
-                        val sentPayload = dtoList[idx].payload
-                        val persisted = persistConfirmedPhotoKeyIfNeeded(mutation, sentPayload)
-                        if (persisted) {
-                            onPhotoSynced?.let { cleanup ->
+                        extractAnimalPhotoUpdate(mutation, dtoList[idx].payload)?.let {
+                            animalPhotoUpdates += it
+                        }
+                    }
+
+                    try {
+                        queue.markSyncedAndPersistAnimalPhotos(syncedIds, animalPhotoUpdates)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        return@withLock SyncOutcome.RetryLater(
+                            reason = e.message ?: "No se pudo confirmar la sincronización en la base local.",
+                            cause = e,
+                        )
+                    }
+
+                    totalSynced += syncedIds.size
+                    onPhotoSynced?.let { cleanup ->
+                        for (mutation in chunk) {
+                            if (mutation.mutationId in syncedIds) {
                                 mutation.localPhotoPath?.takeIf { it.isNotBlank() }?.let { path ->
                                     runCatching { cleanup(path) }
                                 }
@@ -179,20 +194,17 @@ class OfflineSyncEngine internal constructor(
             SyncOutcome.Success(syncedCount = totalSynced, failedCount = totalFailed)
         }
 
-    private fun persistConfirmedPhotoKeyIfNeeded(
+    private fun extractAnimalPhotoUpdate(
         mutation: PendingMutation,
         payload: JsonElement,
-    ): Boolean {
-        if (mutation.entityType != SyncEntityType.ANIMAL) return true
-        val obj = payload as? JsonObject ?: return true
+    ): Triple<String, String, String>? {
+        if (mutation.entityType != SyncEntityType.ANIMAL) return null
+        val obj = payload as? JsonObject ?: return null
         val s3Key = (obj["photoS3Key"] ?: obj["s3Key"])?.jsonPrimitive?.contentOrNull
-            ?.takeIf { it.isNotBlank() } ?: return true
+            ?.takeIf { it.isNotBlank() } ?: return null
         val animalId = (obj["id"] ?: obj["animalId"])?.jsonPrimitive?.contentOrNull
-            ?.takeIf { it.isNotBlank() } ?: return false
-        return runCatching {
-            queue.updateAnimalPhotoS3Key(animalId = animalId, photoS3Key = s3Key)
-            true
-        }.getOrDefault(false)
+            ?.takeIf { it.isNotBlank() } ?: return null
+        return Triple(animalId, s3Key, mutation.occurredAt)
     }
 
     private fun parsePayload(payloadJson: String): JsonElement =
