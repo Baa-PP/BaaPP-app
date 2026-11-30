@@ -3,16 +3,14 @@ package com.agrotech.oviapp.animals.data
 import com.agrotech.oviapp.animals.domain.model.AnimalFormState
 import com.agrotech.oviapp.animals.domain.model.AnimalSaveResult
 import com.agrotech.oviapp.animals.domain.repository.AnimalCommandRepository
-import com.agrotech.oviapp.auth.domain.RanchAccessPolicy
+import com.agrotech.oviapp.auth.domain.SessionAuthorizationGuard
+import com.agrotech.oviapp.auth.domain.SessionAuthorizationResult
 import com.agrotech.oviapp.auth.domain.SessionStorage
+import com.agrotech.oviapp.auth.domain.SessionWriteAction
 import com.agrotech.oviapp.db.OviAppDatabase
 import com.agrotech.oviapp.disposal.AnimalUpdatePayload
 import com.agrotech.oviapp.domain.model.Animal
 import com.agrotech.oviapp.domain.model.AnimalStatus
-import com.agrotech.oviapp.domain.model.ConceptionMethod
-import com.agrotech.oviapp.domain.model.LifeStage
-import com.agrotech.oviapp.domain.model.ParturitionType
-import com.agrotech.oviapp.domain.model.ReproductiveStatus
 import com.agrotech.oviapp.domain.model.Sex
 import com.agrotech.oviapp.domain.model.UuidV7
 import com.agrotech.oviapp.domain.model.currentEpochMillis
@@ -61,11 +59,15 @@ class SqlDelightAnimalCommandRepository(
     private val database: OviAppDatabase,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val clockMillis: () -> Long = ::currentEpochMillis,
-    private val sessionStorage: SessionStorage? = null
+    private val sessionStorage: SessionStorage
 ) : AnimalCommandRepository {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val syncQueue = PendingSyncQueue(database = database, nowMillis = clockMillis)
+    private val syncQueue = PendingSyncQueue(
+        database = database,
+        nowMillis = clockMillis,
+        currentAccountId = { sessionStorage.getSession()?.username?.takeIf { it.isNotBlank() } },
+    )
 
     private class SessionChangedDuringSaveException : Exception()
 
@@ -76,26 +78,27 @@ class SqlDelightAnimalCommandRepository(
         }
 
         val isEdit = !formState.id.isNullOrBlank()
-        val activeSession = sessionStorage?.getSession()
-        val capturedAccountId = activeSession?.username?.takeIf { it.isNotBlank() }
-        if (sessionStorage != null) {
-            if (capturedAccountId == null) {
-                return@withContext AnimalSaveResult.ValidationError(
-                    "No hay una cuenta activa para registrar el cambio."
-                )
-            }
-            val capabilities = activeSession?.let(RanchAccessPolicy::resolveCapabilities)
-            val allowed = if (isEdit) capabilities?.canEditGeneralRecords == true else capabilities?.canCapture == true
-            if (!allowed) {
-                return@withContext AnimalSaveResult.ValidationError(
-                    if (isEdit) "No tienes permiso para editar registros de ejemplares."
-                    else "No tienes permiso para registrar nuevos ejemplares."
-                )
-            }
-            if (capabilities != null && !capabilities.isMultiRanchScope && activeSession?.ranchId != formState.ranchId) {
-                return@withContext AnimalSaveResult.Error("El ejemplar está fuera del rancho autorizado.")
-            }
+        val auth = when (
+            val guard = SessionAuthorizationGuard.authorizeWrite(
+                sessionStorage = sessionStorage,
+                targetRanchId = formState.ranchId,
+                action = if (isEdit) SessionWriteAction.EDIT_GENERAL else SessionWriteAction.CAPTURE,
+                missingSessionMessage = "No hay una cuenta activa para registrar el cambio.",
+                deniedPermissionMessage = if (isEdit) {
+                    "No tienes permiso para editar registros de ejemplares."
+                } else {
+                    "No tienes permiso para registrar nuevos ejemplares."
+                },
+                deniedRanchMessage = "El ejemplar está fuera del rancho autorizado.",
+            )
+        ) {
+            is SessionAuthorizationResult.Authorized -> guard
+            is SessionAuthorizationResult.DeniedPermission ->
+                return@withContext AnimalSaveResult.ValidationError(guard.message)
+            is SessionAuthorizationResult.DeniedRanchScope ->
+                return@withContext AnimalSaveResult.Error(guard.message)
         }
+        val capturedAccountId = auth.accountId
 
         val targetFolio = formState.folioInterno.trim()
         val cleanSiniiga = formState.siniigaChip?.trim()?.takeIf { it.isNotEmpty() }
@@ -204,7 +207,8 @@ class SqlDelightAnimalCommandRepository(
                         localPhotoPath = formState.localPhotoPath,
                         accountId = capturedAccountId,
                     ) {
-                        if (sessionStorage != null && sessionStorage.getSession()?.username != capturedAccountId) {
+                        val live = sessionStorage.getSession()
+                        if (live?.username != capturedAccountId || live.sessionId != auth.sessionId) {
                             throw SessionChangedDuringSaveException()
                         }
                         queries.updateAnimalFormFields(
@@ -265,7 +269,8 @@ class SqlDelightAnimalCommandRepository(
                         localPhotoPath = formState.localPhotoPath,
                         accountId = capturedAccountId,
                     ) {
-                        if (sessionStorage != null && sessionStorage.getSession()?.username != capturedAccountId) {
+                        val live = sessionStorage.getSession()
+                        if (live?.username != capturedAccountId || live.sessionId != auth.sessionId) {
                             throw SessionChangedDuringSaveException()
                         }
                         queries.insertAnimal(
@@ -322,35 +327,7 @@ class SqlDelightAnimalCommandRepository(
     override suspend fun getAnimalById(id: String, ranchId: String?): Animal? = withContext(ioDispatcher) {
         val row = database.oviAppDatabaseQueries.selectAnimalById(id).executeAsOneOrNull() ?: return@withContext null
         if (ranchId != null && row.ranch_id != ranchId) return@withContext null
-        Animal(
-            id = row.id,
-            ranchId = row.ranch_id,
-            folioInterno = row.folio_interno,
-            siniigaChip = row.siniiga_chip,
-            registroUno = row.registro_uno,
-            adn = row.adn,
-            breed = row.breed,
-            color = row.color,
-            sex = try { Sex.valueOf(row.sex) } catch (_: Exception) { Sex.FEMALE },
-            birthDateIso = row.birth_date,
-            weaningDateIso = row.weaning_date,
-            parturitionType = try { ParturitionType.valueOf(row.parturition_type) } catch (_: Exception) { ParturitionType.SIMPLE },
-            conceptionMethod = try { ConceptionMethod.valueOf(row.conception_method) } catch (_: Exception) { ConceptionMethod.MN },
-            sireId = row.sire_id,
-            damId = row.dam_id,
-            externalSireFolio = row.external_sire_folio,
-            externalDamFolio = row.external_dam_folio,
-            entryReason = row.entry_reason,
-            criadorName = row.criador_name,
-            photoS3Key = row.photo_s3_key,
-            birthEventId = row.birth_event_id,
-            mortalityDateIso = row.mortality_date,
-            mortalityCause = row.mortality_cause,
-            updatedAtIso = row.updated_at,
-            lifeStage = try { LifeStage.valueOf(row.life_stage) } catch (_: Exception) { LifeStage.ADULT },
-            reproductiveStatus = try { ReproductiveStatus.valueOf(row.reproductive_status) } catch (_: Exception) { ReproductiveStatus.EMPTY },
-            status = try { AnimalStatus.valueOf(row.status) } catch (_: Exception) { AnimalStatus.ACTIVE }
-        )
+        row.toDomainAnimal()
     }
 
     override suspend fun getLatestLocalPhotoPath(animalId: String): String? = withContext(ioDispatcher) {
@@ -368,27 +345,10 @@ class SqlDelightAnimalCommandRepository(
         }
 
     override suspend fun getPotentialDams(ranchId: String): List<Pair<String, String>> =
-        getPotentialParentsBySex(ranchId, Sex.FEMALE)
+        database.loadParentsBySex(ranchId, Sex.FEMALE, ioDispatcher) { it.id to it.folio_interno }
 
     override suspend fun getPotentialSires(ranchId: String): List<Pair<String, String>> =
-        getPotentialParentsBySex(ranchId, Sex.MALE)
-
-    private suspend fun getPotentialParentsBySex(ranchId: String, sex: Sex): List<Pair<String, String>> =
-        withContext(ioDispatcher) {
-            val pageSize = 200L
-            var offset = 0L
-            val allParents = mutableListOf<Pair<String, String>>()
-            while (true) {
-                val batch = database.oviAppDatabaseQueries
-                    .selectAnimalsBySexPaged(ranchId, sex.name, pageSize, offset)
-                    .executeAsList()
-                    .map { it.id to it.folio_interno }
-                allParents.addAll(batch)
-                if (batch.size.toLong() < pageSize) break
-                offset += pageSize
-            }
-            allParents
-        }
+        database.loadParentsBySex(ranchId, Sex.MALE, ioDispatcher) { it.id to it.folio_interno }
 
     private fun hasAncestryCycle(
         targetAnimalId: String,
@@ -416,7 +376,4 @@ class SqlDelightAnimalCommandRepository(
         }
         return false
     }
-
-    private fun escapeLikePattern(raw: String): String =
-        raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 }

@@ -1,9 +1,13 @@
 package com.agrotech.oviapp.auth.data
 
+import com.agrotech.oviapp.auth.domain.AuthNetworkException
+import com.agrotech.oviapp.auth.domain.AuthServerException
+import com.agrotech.oviapp.auth.domain.AuthService
 import com.agrotech.oviapp.auth.domain.AuthSession
+import com.agrotech.oviapp.auth.domain.InvalidCredentialsException
+import com.agrotech.oviapp.network.OviHttpClientFactory
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
-import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
@@ -11,22 +15,15 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
-import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.json.Json
 import kotlin.random.Random
-
-interface AuthService : AutoCloseable {
-    suspend fun login(username: String, password: String): AuthSession
-    override fun close() {}
-}
 
 class KtorAuthService internal constructor(
     private val baseUrl: String,
     private val client: HttpClient
 ) : AuthService {
 
-    constructor(baseUrl: String = DEFAULT_BASE_URL) : this(baseUrl, createDefaultHttpClient())
+    constructor(baseUrl: String = DEFAULT_BASE_URL) : this(baseUrl, OviHttpClientFactory.createJsonClient())
     internal constructor(client: HttpClient) : this(DEFAULT_BASE_URL, client)
 
     init {
@@ -89,22 +86,5 @@ class KtorAuthService internal constructor(
                 throw SecurityException("Security violation: Solo se permiten conexiones HTTPS ($url)")
             }
         }
-
-        fun createDefaultHttpClient(): HttpClient {
-            return HttpClient {
-                install(ContentNegotiation) {
-                    json(Json {
-                        ignoreUnknownKeys = true
-                        isLenient = true
-                        coerceInputValues = true
-                    })
-                }
-            }
-        }
     }
 }
-
-open class AuthException(message: String, cause: Throwable? = null) : Exception(message, cause)
-class InvalidCredentialsException(message: String) : AuthException(message)
-class AuthNetworkException(message: String, cause: Throwable? = null) : AuthException(message, cause)
-class AuthServerException(message: String, cause: Throwable? = null) : AuthException(message, cause)

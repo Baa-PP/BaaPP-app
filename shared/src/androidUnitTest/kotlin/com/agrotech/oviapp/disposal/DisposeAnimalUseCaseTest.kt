@@ -16,6 +16,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -33,7 +34,12 @@ class DisposeAnimalUseCaseTest {
         driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OviAppDatabase.Schema.create(driver)
         database = OviAppDatabase(driver)
-        queue = PendingSyncQueue(database, nowMillis = { 1_795_000_000_000 }, newMutationId = { "m${++nextId}" })
+        queue = PendingSyncQueue(
+            database,
+            nowMillis = { 1_795_000_000_000 },
+            newMutationId = { "m${++nextId}" },
+            currentAccountId = { "test-account" },
+        )
         useCase = DisposeAnimalUseCase(database, queue, now = { "2026-11-22T12:00:00Z" })
         insertAnimal("dam", sex = "FEMALE", birth = "2023-01-10", stage = "ADULT")
         insertAnimal("lamb", sex = "FEMALE", damId = "dam")
@@ -160,6 +166,15 @@ class DisposeAnimalUseCaseTest {
         )
         // Sin evento: un payload viejo no puede pisar en el servidor la baja que sí ganó.
         assertEquals(0, queue.pendingCount())
+    }
+
+    @Test
+    fun rejectsDisposalWhenQueueHasNoActiveAccountAndRollsBackLocalStatus() {
+        val unownedUseCase = DisposeAnimalUseCase(database, PendingSyncQueue(database))
+
+        assertFailsWith<IllegalStateException> { unownedUseCase.recordSale("lamb") }
+        assertEquals("ACTIVE", animal("lamb").status)
+        assertEquals(0L, queue.pendingCount())
     }
 
     private fun errors(result: DisposalResult) = assertIs<DisposalResult.Rejected>(result).errors

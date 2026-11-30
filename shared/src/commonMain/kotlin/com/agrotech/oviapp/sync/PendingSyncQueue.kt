@@ -28,6 +28,7 @@ class PendingSyncQueue(
     private val nowMillis: () -> Long = ::currentTimeMillis,
     private val newMutationId: () -> String = { UuidV7.generate(nowMillis()) },
     private val currentAccountId: () -> String? = { null },
+    private val allowUnownedWrites: Boolean = false,
 ) {
     private val queries get() = database.oviAppDatabaseQueries
 
@@ -72,6 +73,10 @@ class PendingSyncQueue(
         localPhotoPath: String?,
         accountId: String?,
     ): PendingMutation {
+        val owner = accountId?.trim()?.takeIf { it.isNotEmpty() }
+        check(allowUnownedWrites || owner != null) {
+            "Se requiere una cuenta activa (accountId) para encolar mutaciones de sincronización."
+        }
         val mutation = PendingMutation(
             mutationId = newMutationId(),
             entityType = entityType,
@@ -87,7 +92,7 @@ class PendingSyncQueue(
             occurred_at = mutation.occurredAt,
             payload_json = mutation.payloadJson,
             local_photo_path = mutation.localPhotoPath,
-            account_id = accountId?.takeIf { it.isNotBlank() },
+            account_id = owner,
         )
         return mutation
     }

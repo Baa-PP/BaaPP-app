@@ -33,14 +33,19 @@ class RecordWeightUseCaseTest {
         driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OviAppDatabase.Schema.create(driver)
         database = OviAppDatabase(driver)
-        queue = PendingSyncQueue(database, nowMillis = { 1_795_000_000_000 }, newMutationId = {
-            // Falla justo después del INSERT del pesaje, dentro de la transacción de la cola.
-            if (failNextEnqueue) {
-                failNextEnqueue = false
-                error("Sin espacio para encolar")
-            }
-            "m${++nextMutation}"
-        })
+        queue = PendingSyncQueue(
+            database,
+            nowMillis = { 1_795_000_000_000 },
+            newMutationId = {
+                // Falla justo después del INSERT del pesaje, dentro de la transacción de la cola.
+                if (failNextEnqueue) {
+                    failNextEnqueue = false
+                    error("Sin espacio para encolar")
+                }
+                "m${++nextMutation}"
+            },
+            currentAccountId = { "test-account" },
+        )
         useCase = RecordWeightUseCase(
             store = SqlDelightWeightStore(database, queue),
             newId = { "w${++nextId}" },
@@ -134,6 +139,17 @@ class RecordWeightUseCaseTest {
         assertEquals(listOf(WeightError.ANIMAL_DECEASED), assertIs<RecordWeightResult.Rejected>(dead).errors)
         assertIs<RecordWeightResult.AnimalNotFound>(useCase.record("ghost", input(WeightMilestone.BIRTH, "4", LocalDate(2026, 1, 1))))
         assertNull(useCase.history("ghost"))
+    }
+
+    @Test
+    fun rejectsWeightWhenQueueHasNoActiveAccountAndRollsBackLocalInsert() {
+        val unownedUseCase = RecordWeightUseCase(SqlDelightWeightStore(database, PendingSyncQueue(database)))
+
+        assertFailsWith<IllegalStateException> {
+            unownedUseCase.record("ram", input(WeightMilestone.BIRTH, "4", LocalDate(2026, 1, 1)))
+        }
+        assertNull(database.oviAppDatabaseQueries.selectLatestWeightByAnimal("ram").executeAsOneOrNull())
+        assertEquals(0L, queue.pendingCount())
     }
 
     private fun input(milestone: WeightMilestone, weight: String, date: LocalDate, scrotal: String? = null) =

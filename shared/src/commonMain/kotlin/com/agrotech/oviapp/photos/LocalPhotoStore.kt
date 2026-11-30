@@ -13,6 +13,13 @@ object PhotoCompressionConfig {
     const val MAX_TARGET_BYTES: Int = 200 * 1024
     const val MAX_SOURCE_BYTES: Int = 15 * 1024 * 1024
     const val PENDING_PHOTOS_DIR_NAME: String = "pending_photos"
+    const val PENDING_ANIMAL_PHOTOS_DIR_NAME: String = "pending_animal_photos"
+    const val PENDING_BIRTH_PHOTOS_DIR_NAME: String = "pending_birth_photos"
+    val OWNED_PENDING_PHOTO_DIRS: List<String> = listOf(
+        PENDING_PHOTOS_DIR_NAME,
+        PENDING_ANIMAL_PHOTOS_DIR_NAME,
+        PENDING_BIRTH_PHOTOS_DIR_NAME,
+    )
 }
 
 data class CompressedPhoto(

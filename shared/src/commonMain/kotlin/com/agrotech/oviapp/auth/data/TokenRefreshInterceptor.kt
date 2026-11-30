@@ -2,10 +2,10 @@ package com.agrotech.oviapp.auth.data
 
 import com.agrotech.oviapp.auth.domain.AuthSession
 import com.agrotech.oviapp.auth.domain.SessionStorage
+import com.agrotech.oviapp.network.OviHttpClientFactory
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.HttpSend
-import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.plugins.plugin
 import io.ktor.client.request.header
@@ -20,13 +20,11 @@ import io.ktor.http.content.OutgoingContent
 import io.ktor.http.contentType
 import io.ktor.http.encodedPath
 import io.ktor.http.isSuccess
-import io.ktor.serialization.kotlinx.json.json
 import io.ktor.util.AttributeKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.serialization.json.Json
 
 /**
  * Ktor interceptor in :shared that consumes POST /api/v1/auth/refresh when network recovers.
@@ -82,19 +80,26 @@ class TokenRefreshInterceptor(
 
             val capturedSession = if (matchesOrigin && !isAuthEndpoint) currentSessionForHop else null
             val existingProvenance = request.attributes.getOrNull(INJECTED_CREDENTIALS_KEY)
+            val hasExplicitCallerAuth = request.headers.contains(HttpHeaders.Authorization) && existingProvenance == null
             if (existingInitiatingSessionId == null && capturedSession != null) {
-                request.attributes.put(INITIATING_SESSION_ID_KEY, capturedSession.sessionId)
+                val callerTokenMatchesSession = request.headers[HttpHeaders.Authorization]
+                    ?.removePrefix("Bearer ")
+                    ?.trim() == capturedSession.accessToken
+                if (!hasExplicitCallerAuth || callerTokenMatchesSession) {
+                    request.attributes.put(INITIATING_SESSION_ID_KEY, capturedSession.sessionId)
+                }
             }
 
             if (!matchesOrigin) {
+                // Cross-origin calls/redirects must never leak Authorization or X-Active-Ranch-Id,
+                // even when credentials were manually supplied by callers like KtorSyncBatchApi.
                 request.headers.remove(HEADER_ACTIVE_RANCH_ID)
-                if (existingProvenance != null) {
-                    request.headers.remove(HttpHeaders.Authorization)
-                }
+                request.headers.remove(HttpHeaders.Authorization)
+                request.attributes.remove(INJECTED_CREDENTIALS_KEY)
             } else if (!isAuthEndpoint) {
                 val generationMatches = capturedSession != null &&
                     (existingProvenance == null || existingProvenance.sessionId == capturedSession.sessionId)
-                if (generationMatches) {
+                if (generationMatches && !hasExplicitCallerAuth) {
                     if (!request.headers.contains(HttpHeaders.Authorization) && capturedSession!!.accessToken.isNotBlank()) {
                         request.header(HttpHeaders.Authorization, "Bearer ${capturedSession.accessToken}")
                         request.attributes.put(
@@ -108,14 +113,12 @@ class TokenRefreshInterceptor(
                     if (!request.headers.contains(HEADER_ACTIVE_RANCH_ID) && !capturedSession!!.ranchId.isNullOrBlank()) {
                         request.header(HEADER_ACTIVE_RANCH_ID, capturedSession.ranchId)
                     }
-                } else {
+                } else if (!generationMatches && existingProvenance != null) {
                     // capturedSession is absent or existingProvenance indicates a different session generation:
                     // Remove interceptor-injected credentials
-                    if (existingProvenance != null) {
-                        request.headers.remove(HttpHeaders.Authorization)
-                        request.headers.remove(HEADER_ACTIVE_RANCH_ID)
-                        request.attributes.remove(INJECTED_CREDENTIALS_KEY)
-                    }
+                    request.headers.remove(HttpHeaders.Authorization)
+                    request.headers.remove(HEADER_ACTIVE_RANCH_ID)
+                    request.attributes.remove(INJECTED_CREDENTIALS_KEY)
                 }
             }
 
@@ -272,17 +275,7 @@ class TokenRefreshInterceptor(
         private val INJECTED_CREDENTIALS_KEY =
             AttributeKey<InjectedCredentials>("TokenRefreshInjectedCredentials")
 
-        fun createDefaultRefreshClient(): HttpClient {
-            return HttpClient {
-                install(ContentNegotiation) {
-                    json(Json {
-                        ignoreUnknownKeys = true
-                        isLenient = true
-                        coerceInputValues = true
-                    })
-                }
-            }
-        }
+        fun createDefaultRefreshClient(): HttpClient = OviHttpClientFactory.createJsonClient()
 
         /**
          * Helper to create an authenticated HttpClient with TokenRefreshInterceptor pre-installed
@@ -302,15 +295,7 @@ class TokenRefreshInterceptor(
             var interceptorCreated: TokenRefreshInterceptor? = null
 
             try {
-                val client = HttpClient {
-                    install(ContentNegotiation) {
-                        json(Json {
-                            ignoreUnknownKeys = true
-                            isLenient = true
-                            coerceInputValues = true
-                        })
-                    }
-                }
+                val client = OviHttpClientFactory.createJsonClient()
                 clientCreated = client
 
                 val interceptor = TokenRefreshInterceptor(sessionStorage, baseUrl, effectiveRefreshClient)

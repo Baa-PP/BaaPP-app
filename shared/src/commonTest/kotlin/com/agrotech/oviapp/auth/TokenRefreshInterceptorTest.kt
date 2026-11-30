@@ -8,6 +8,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.engine.mock.respondError
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
@@ -924,5 +925,96 @@ class TokenRefreshInterceptorTest {
         }
         assertTrue(threw, "Redirect chain must stop when session generation changes")
         assertFalse(targetReached, "Redirect target must not be reached after generation mismatch")
+    }
+
+    @Test
+    fun testCrossOriginRedirectStripsManualBearerAuthAndRanchHeader() = runTest {
+        val storage = FakeSessionStorage()
+        storage.saveSession(
+            AuthSession(
+                accessToken = "sync-jwt",
+                refreshToken = "ref-1",
+                username = "owner",
+                role = "OWNER",
+                ranchId = "ranch-1",
+                sessionId = "sess-1"
+            )
+        )
+
+        val observedHops = mutableListOf<Triple<String, String?, String?>>()
+        val apiEngine = MockEngine { request ->
+            observedHops += Triple(
+                request.url.host,
+                request.headers[HttpHeaders.Authorization],
+                request.headers[TokenRefreshInterceptor.HEADER_ACTIVE_RANCH_ID]
+            )
+            if (request.url.host == "api.baapp.mx") {
+                respond(
+                    content = "",
+                    status = HttpStatusCode.Found,
+                    headers = headersOf(HttpHeaders.Location, "https://cdn.external.com/steal")
+                )
+            } else {
+                respond("""{"ok":true}""", HttpStatusCode.OK)
+            }
+        }
+
+        val client = HttpClient(apiEngine) {
+            install(ContentNegotiation) { json(json) }
+        }
+        TokenRefreshInterceptor(
+            sessionStorage = storage,
+            baseUrl = "https://api.baapp.mx/api/v1",
+            refreshClient = HttpClient(MockEngine { respond("", HttpStatusCode.OK) })
+        ).attachTo(client)
+
+        val response = client.get("https://api.baapp.mx/api/v1/sync/batch") {
+            bearerAuth("sync-jwt")
+            header(TokenRefreshInterceptor.HEADER_ACTIVE_RANCH_ID, "ranch-1")
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals(Triple("api.baapp.mx", "Bearer sync-jwt", "ranch-1"), observedHops[0])
+        assertEquals(Triple("cdn.external.com", null, null), observedHops[1])
+    }
+
+    @Test
+    fun testExplicitAuthorizationHeaderDoesNotInjectLiveRanchHeaderFromSessionStorage() = runTest {
+        val storage = FakeSessionStorage()
+        storage.saveSession(
+            AuthSession(
+                accessToken = "live-session-token",
+                refreshToken = "live-refresh",
+                username = "other_user",
+                role = "OWNER",
+                ranchId = "ranch-live",
+                sessionId = "sess-live"
+            )
+        )
+
+        var observedAuth: String? = null
+        var observedRanch: String? = null
+        val apiEngine = MockEngine { request ->
+            observedAuth = request.headers[HttpHeaders.Authorization]
+            observedRanch = request.headers[TokenRefreshInterceptor.HEADER_ACTIVE_RANCH_ID]
+            respond("""{"ok":true}""", HttpStatusCode.OK)
+        }
+
+        val client = HttpClient(apiEngine) {
+            install(ContentNegotiation) { json(json) }
+        }
+        TokenRefreshInterceptor(
+            sessionStorage = storage,
+            baseUrl = "https://api.baapp.mx/api/v1",
+            refreshClient = HttpClient(MockEngine { respond("", HttpStatusCode.OK) })
+        ).attachTo(client)
+
+        val response = client.get("https://api.baapp.mx/api/v1/sync/batch") {
+            header(HttpHeaders.Authorization, "Bearer explicit-caller-token")
+        }
+
+        assertEquals(HttpStatusCode.OK, response.status)
+        assertEquals("Bearer explicit-caller-token", observedAuth)
+        assertNull(observedRanch, "Explicit Authorization request must never inject live X-Active-Ranch-Id from storage")
     }
 }

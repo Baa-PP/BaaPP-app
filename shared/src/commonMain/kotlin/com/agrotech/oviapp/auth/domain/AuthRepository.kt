@@ -1,6 +1,5 @@
 package com.agrotech.oviapp.auth.domain
 
-import com.agrotech.oviapp.auth.data.AuthService
 import kotlinx.coroutines.CancellationException
 
 internal expect class AuthLock() {

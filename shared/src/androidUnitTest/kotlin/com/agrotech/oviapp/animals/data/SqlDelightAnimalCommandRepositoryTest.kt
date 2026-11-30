@@ -28,12 +28,41 @@ class SqlDelightAnimalCommandRepositoryTest {
     private lateinit var database: OviAppDatabase
     private lateinit var repository: SqlDelightAnimalCommandRepository
 
+    private class InMemoryTestSessionStorage(
+        private var session: AuthSession? = AuthSession(
+            accessToken = "tok",
+            username = "vet-test",
+            role = "VET_TECHNICIAN",
+            ranchId = "ranch-default",
+            sessionId = "s-vet-test"
+        )
+    ) : SessionStorage {
+        override fun saveSession(session: AuthSession) { this.session = session }
+        override fun getSession(): AuthSession? = session
+        override fun clearSession() { session = null }
+        override fun hasSession(): Boolean = session != null
+        override fun updateSessionIfMatches(
+            expectedSessionId: String,
+            expectedRefreshToken: String?,
+            expectedAccessToken: String?,
+            transform: (AuthSession) -> AuthSession
+        ): Boolean = false
+        override fun clearSessionIfMatches(
+            expectedSessionId: String,
+            expectedRefreshToken: String?,
+            expectedAccessToken: String?
+        ): Boolean = false
+    }
+
     @BeforeTest
     fun setup() {
         driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OviAppDatabase.Schema.create(driver)
         database = OviAppDatabase(driver)
-        repository = SqlDelightAnimalCommandRepository(database)
+        repository = SqlDelightAnimalCommandRepository(
+            database = database,
+            sessionStorage = InMemoryTestSessionStorage()
+        )
     }
 
     @AfterTest
@@ -178,7 +207,8 @@ class SqlDelightAnimalCommandRepositoryTest {
         // 1763769600000L = 2025-11-22T00:00:00Z
         val fixedRepo = SqlDelightAnimalCommandRepository(
             database = database,
-            clockMillis = { 1763769600000L }
+            clockMillis = { 1763769600000L },
+            sessionStorage = InMemoryTestSessionStorage()
         )
         val animalId = UuidV7.generate()
         database.oviAppDatabaseQueries.insertAnimal(
