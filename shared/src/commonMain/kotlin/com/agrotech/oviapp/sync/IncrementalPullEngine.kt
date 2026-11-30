@@ -115,29 +115,34 @@ class IncrementalPullEngine internal constructor(
 
                 val existing = queries.selectAnimalById(item.id).executeAsOneOrNull()
                 if (existing != null) {
-                    queries.updateAnimalFromServerSummary(
-                        ranchId = item.ranchId,
-                        folioInterno = item.folioInterno,
-                        siniigaChip = item.siniigaChip,
-                        registroUno = item.registroUno,
-                        breed = item.breed,
-                        color = item.color,
-                        sex = item.sex,
-                        birthDate = item.birthDate,
-                        weaningDate = item.weaningDate,
-                        sireId = item.sireId,
-                        damId = item.damId,
-                        entryReason = item.entryReason,
-                        criadorName = item.criador,
-                        photoS3Key = item.photoS3Key,
-                        mortalityDate = item.mortalityDate,
-                        mortalityCause = item.mortalityCause,
-                        lifeStage = item.lifeStage,
-                        reproductiveStatus = item.reproductiveStatus,
-                        status = item.status,
-                        updatedAt = item.updatedAt,
-                        id = item.id,
-                    )
+                    val existingUpdated = parseInstantOrNull(existing.updated_at)
+                    val remoteUpdated = parseInstantOrNull(item.updatedAt)
+                    val serverIsOlder = existingUpdated != null && remoteUpdated != null && remoteUpdated < existingUpdated
+                    if (!serverIsOlder) {
+                        queries.updateAnimalFromServerSummary(
+                            ranchId = item.ranchId,
+                            folioInterno = item.folioInterno,
+                            siniigaChip = item.siniigaChip,
+                            registroUno = item.registroUno,
+                            breed = item.breed,
+                            color = item.color,
+                            sex = item.sex,
+                            birthDate = item.birthDate,
+                            weaningDate = item.weaningDate,
+                            sireId = item.sireId,
+                            damId = item.damId,
+                            entryReason = item.entryReason,
+                            criadorName = item.criador,
+                            photoS3Key = item.photoS3Key ?: existing.photo_s3_key,
+                            mortalityDate = item.mortalityDate,
+                            mortalityCause = item.mortalityCause,
+                            lifeStage = item.lifeStage,
+                            reproductiveStatus = item.reproductiveStatus,
+                            status = item.status,
+                            updatedAt = item.updatedAt,
+                            id = item.id,
+                        )
+                    }
                 } else {
                     queries.insertAnimal(
                         id = item.id,

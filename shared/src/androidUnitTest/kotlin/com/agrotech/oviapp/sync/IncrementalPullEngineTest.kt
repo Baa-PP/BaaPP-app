@@ -284,4 +284,79 @@ class IncrementalPullEngineTest {
         assertIs<PullOutcome.RetryLater>(engine.pullIncremental("r1"))
         assertNull(database.oviAppDatabaseQueries.selectSyncWatermark("r1").executeAsOneOrNull())
     }
+
+    @Test
+    fun olderServerSummaryDoesNotOverwriteNewerLocalFieldsOrPhotoKey() = runTest {
+        database.oviAppDatabaseQueries.insertAnimal(
+            id = "a-fresh",
+            ranch_id = "r1",
+            folio_interno = "OV-NEW",
+            siniiga_chip = null,
+            registro_uno = null,
+            adn = null,
+            breed = "DORPER",
+            color = "Blanco",
+            sex = "FEMALE",
+            birth_date = "2024-01-01",
+            weaning_date = null,
+            parturition_type = "SIMPLE",
+            conception_method = "MN",
+            sire_id = null,
+            dam_id = null,
+            external_sire_folio = null,
+            external_dam_folio = null,
+            entry_reason = "BIRTH",
+            criador_name = null,
+            photo_s3_key = "r1/animals/new.jpg",
+            birth_event_id = null,
+            mortality_date = null,
+            mortality_cause = null,
+            life_stage = "ADULT",
+            reproductive_status = "LACTATING",
+            status = "ACTIVE",
+            updated_at = "2026-11-30T12:00:00Z",
+        )
+
+        val client = HttpClient(MockEngine {
+            respond(
+                content = """
+                    {
+                      "items": [
+                        {
+                          "id": "a-fresh",
+                          "ranchId": "r1",
+                          "folioInterno": "OV-OLD",
+                          "sex": "FEMALE",
+                          "lifeStage": "ADULT",
+                          "reproductiveStatus": "EMPTY",
+                          "breed": "DORPER",
+                          "color": "Blanco",
+                          "birthDate": "2024-01-01",
+                          "photoS3Key": "r1/animals/old.jpg",
+                          "status": "ACTIVE",
+                          "updatedAt": "2026-11-30T10:00:00Z"
+                        }
+                      ],
+                      "page": 0,
+                      "size": 50,
+                      "totalElements": 1,
+                      "totalPages": 1
+                    }
+                """.trimIndent(),
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        })
+
+        val engine = IncrementalPullEngine(
+            database = database,
+            api = KtorSyncPullApi(client, "https://api.baapp.mx", accessToken = { "jwt" }),
+        )
+        engine.pullIncremental("r1")
+
+        val row = database.oviAppDatabaseQueries.selectAnimalById("a-fresh").executeAsOne()
+        assertEquals("OV-NEW", row.folio_interno)
+        assertEquals("r1/animals/new.jpg", row.photo_s3_key)
+        assertEquals("LACTATING", row.reproductive_status)
+    }
 }
