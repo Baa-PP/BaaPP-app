@@ -1,10 +1,18 @@
 package com.agrotech.oviapp.sync
 
+import com.agrotech.oviapp.media.MediaUploadApi
+import com.agrotech.oviapp.media.MediaUploadAuthException
+import com.agrotech.oviapp.media.PresignedUploadRequest
+import com.agrotech.oviapp.photos.LocalPhotoFileOps
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 sealed interface SyncOutcome {
     data object NothingToSync : SyncOutcome
@@ -14,9 +22,10 @@ sealed interface SyncOutcome {
 }
 
 /**
- * Motor de sincronización offline-first (APP-21).
- * Lee las mutaciones `PENDING` de [PendingSyncQueue] en orden FIFO, las envía por lotes a
- * `POST /api/v1/sync/batch` y marca `SYNCED` únicamente los `mutation_id` confirmados por el servidor.
+ * Motor de sincronización offline-first (APP-21 / APP-22).
+ * Lee las mutaciones `PENDING` de [PendingSyncQueue] en orden FIFO, sube fotografías pendientes
+ * a S3 mediante URL pre-firmada adjuntando el `s3Key` al payload, envía los lotes a
+ * `POST /api/v1/sync/batch` y marca `SYNCED` únicamente los `mutation_id` confirmados.
  */
 class OfflineSyncEngine internal constructor(
     private val queue: PendingSyncQueue,
@@ -24,13 +33,28 @@ class OfflineSyncEngine internal constructor(
     private val batchSize: Int = DEFAULT_BATCH_SIZE,
     private val json: Json = DefaultJson,
     private val pendingProvider: () -> List<PendingMutation> = { queue.pending() },
+    private val mediaUploadApi: MediaUploadApi? = null,
+    private val readPhotoBytes: (String) -> ByteArray? = LocalPhotoFileOps::readBytes,
+    private val onPhotoSynced: ((String) -> Unit)? = null,
 ) {
     constructor(
         queue: PendingSyncQueue,
         api: SyncBatchApi,
         batchSize: Int = DEFAULT_BATCH_SIZE,
         pendingProvider: () -> List<PendingMutation> = { queue.pending() },
-    ) : this(queue, api, batchSize, DefaultJson, pendingProvider)
+        mediaUploadApi: MediaUploadApi? = null,
+        readPhotoBytes: (String) -> ByteArray? = LocalPhotoFileOps::readBytes,
+        onPhotoSynced: ((String) -> Unit)? = null,
+    ) : this(
+        queue = queue,
+        api = api,
+        batchSize = batchSize,
+        json = DefaultJson,
+        pendingProvider = pendingProvider,
+        mediaUploadApi = mediaUploadApi,
+        readPhotoBytes = readPhotoBytes,
+        onPhotoSynced = onPhotoSynced,
+    )
 
     init {
         require(batchSize > 0) { "batchSize debe ser mayor a 0" }
@@ -53,22 +77,66 @@ class OfflineSyncEngine internal constructor(
             var totalFailed = 0
 
             for (chunk in pending.chunked(batchSize)) {
-                val dtoList = chunk.map { mutation ->
-                    SyncBatchMutationDto(
+                val dtoList = ArrayList<SyncBatchMutationDto>(chunk.size)
+                for (mutation in chunk) {
+                    var payloadElement = parsePayload(mutation.payloadJson)
+                    val photoPath = mutation.localPhotoPath?.takeIf { it.isNotBlank() }
+                    if (photoPath != null && mediaUploadApi != null && !hasUploadedS3Key(payloadElement)) {
+                        val photoBytes = readPhotoBytes(photoPath)
+                        if (photoBytes == null || photoBytes.isEmpty()) {
+                            return@withLock SyncOutcome.RetryLater(
+                                reason = "No se pudo leer la fotografía local para subirla.",
+                            )
+                        }
+                        val contentType = detectContentType(photoPath, photoBytes)
+                        val category = categoryFor(mutation.entityType)
+                        val s3Key = try {
+                            val presigned = mediaUploadApi.requestPresignedUpload(
+                                PresignedUploadRequest(
+                                    contentType = contentType,
+                                    sizeBytes = photoBytes.size.toLong(),
+                                    category = category,
+                                ),
+                            )
+                            mediaUploadApi.uploadToPresignedUrl(
+                                uploadUrl = presigned.uploadUrl,
+                                contentType = contentType,
+                                bytes = photoBytes,
+                            )
+                            presigned.s3Key
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: MediaUploadAuthException) {
+                            return@withLock SyncOutcome.NotAuthenticated
+                        } catch (e: Exception) {
+                            return@withLock SyncOutcome.RetryLater(
+                                reason = e.message ?: "No se pudo subir la fotografía a S3.",
+                                cause = e,
+                            )
+                        }
+                        payloadElement = attachS3Key(payloadElement, mutation.entityType, s3Key)
+                        queue.updatePayloadJson(
+                            mutationId = mutation.mutationId,
+                            payloadJson = json.encodeToString(JsonElement.serializer(), payloadElement),
+                        )
+                    }
+
+                    dtoList += SyncBatchMutationDto(
                         mutationId = mutation.mutationId,
                         entityType = mutation.entityType.name,
                         operation = mutation.operation.name,
                         occurredAt = mutation.occurredAt,
-                        payload = parsePayload(mutation.payloadJson),
+                        payload = payloadElement,
                     )
                 }
+
                 val sentIds = chunk.mapTo(mutableSetOf()) { it.mutationId }
 
                 val response = try {
                     api.sendBatch(SyncBatchRequest(mutations = dtoList))
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: SyncBatchAuthException) {
+                } catch (_: SyncBatchAuthException) {
                     return@withLock SyncOutcome.NotAuthenticated
                 } catch (e: Exception) {
                     return@withLock SyncOutcome.RetryLater(
@@ -81,6 +149,15 @@ class OfflineSyncEngine internal constructor(
                 if (syncedIds.isNotEmpty()) {
                     queue.markSynced(syncedIds)
                     totalSynced += syncedIds.size
+                    onPhotoSynced?.let { cleanup ->
+                        for (mutation in chunk) {
+                            if (mutation.mutationId in syncedIds) {
+                                mutation.localPhotoPath?.takeIf { it.isNotBlank() }?.let { path ->
+                                    runCatching { cleanup(path) }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 val failed = response.failedResults(sentIds)
@@ -98,12 +175,76 @@ class OfflineSyncEngine internal constructor(
             SyncOutcome.Success(syncedCount = totalSynced, failedCount = totalFailed)
         }
 
-    private fun parsePayload(payloadJson: String) =
+    private fun parsePayload(payloadJson: String): JsonElement =
         try {
             json.parseToJsonElement(payloadJson)
         } catch (_: Exception) {
             JsonPrimitive(payloadJson)
         }
+
+    private fun hasUploadedS3Key(payload: JsonElement): Boolean {
+        val obj = payload as? JsonObject ?: return false
+        return listOf("s3Key", "photoS3Key", "evidencePhotoS3Key").any { key ->
+            !obj[key]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+        }
+    }
+
+    private fun attachS3Key(
+        payload: JsonElement,
+        entityType: SyncEntityType,
+        s3Key: String,
+    ): JsonElement {
+        val obj = payload as? JsonObject ?: return payload
+        val updated = obj.toMutableMap()
+        updated["s3Key"] = JsonPrimitive(s3Key)
+        when (entityType) {
+            SyncEntityType.BIRTH_EVENT -> updated["evidencePhotoS3Key"] = JsonPrimitive(s3Key)
+            SyncEntityType.ANIMAL -> updated["photoS3Key"] = JsonPrimitive(s3Key)
+            else -> Unit
+        }
+        return JsonObject(updated)
+    }
+
+    private fun categoryFor(entityType: SyncEntityType): String =
+        when (entityType) {
+            SyncEntityType.BIRTH_EVENT -> "births"
+            SyncEntityType.ANIMAL -> "animals"
+            else -> "general"
+        }
+
+    private fun detectContentType(path: String, bytes: ByteArray): String {
+        if (bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte()
+        ) {
+            return "image/webp"
+        }
+        if (bytes.size >= 4 &&
+            bytes[0] == 0x89.toByte() &&
+            bytes[1] == 'P'.code.toByte() &&
+            bytes[2] == 'N'.code.toByte() &&
+            bytes[3] == 'G'.code.toByte()
+        ) {
+            return "image/png"
+        }
+        if (bytes.size >= 2 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xD8.toByte()
+        ) {
+            return "image/jpeg"
+        }
+        return when (path.substringAfterLast('.', "").lowercase()) {
+            "webp" -> "image/webp"
+            "png" -> "image/png"
+            else -> "image/jpeg"
+        }
+    }
 
     companion object {
         const val DEFAULT_BATCH_SIZE = 50

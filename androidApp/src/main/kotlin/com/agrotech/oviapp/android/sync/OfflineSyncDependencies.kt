@@ -9,6 +9,9 @@ import com.agrotech.oviapp.auth.data.TokenRefreshInterceptor
 import com.agrotech.oviapp.auth.domain.SessionStorage
 import com.agrotech.oviapp.db.DatabaseDriverFactory
 import com.agrotech.oviapp.db.OviAppDatabase
+import com.agrotech.oviapp.media.KtorMediaUploadApi
+import com.agrotech.oviapp.photos.LocalPhotoRetentionManager
+import com.agrotech.oviapp.photos.PhotoCompressionConfig
 import com.agrotech.oviapp.sync.KtorSyncBatchApi
 import com.agrotech.oviapp.sync.OfflineSyncEngine
 import com.agrotech.oviapp.sync.PendingSyncQueue
@@ -18,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Composición manual de sincronización offline-first para Android (APP-21).
@@ -100,25 +104,40 @@ object OfflineSyncDependencies {
 
     private fun createEngineForAccount(appContext: Context, expectedAccount: String?): OfflineSyncEngine {
         val storage = sessionStorage(appContext)
-        val queue = PendingSyncQueue(database(appContext))
+        val db = database(appContext)
+        val queue = PendingSyncQueue(db)
+        val client = httpClient(appContext)
+        // Verifica antes de cada petición que la sesión almacenada siga perteneciendo a la cuenta del snapshot.
+        val tokenProvider: suspend () -> String? = {
+            val session = storage.getSession()
+            val currentAccount = session?.username?.takeIf { it.isNotBlank() }
+            if (session != null && expectedAccount != null && currentAccount == expectedAccount) {
+                session.accessToken
+            } else {
+                null
+            }
+        }
         val api = KtorSyncBatchApi(
-            httpClient = httpClient(appContext),
+            httpClient = client,
             baseUrl = apiBaseUrl,
-            // Verifica antes de cada lote que la sesión almacenada siga perteneciendo a la cuenta del snapshot.
-            accessToken = {
-                val session = storage.getSession()
-                val currentAccount = session?.username?.takeIf { it.isNotBlank() }
-                if (session != null && expectedAccount != null && currentAccount == expectedAccount) {
-                    session.accessToken
-                } else {
-                    null
-                }
-            },
+            accessToken = tokenProvider,
         )
+        val mediaApi = KtorMediaUploadApi(
+            httpClient = client,
+            baseUrl = apiBaseUrl,
+            accessToken = tokenProvider,
+        )
+        val pendingPhotosDir = File(appContext.filesDir, PhotoCompressionConfig.PENDING_PHOTOS_DIR_NAME)
+            .canonicalPath
+        val retentionManager = LocalPhotoRetentionManager(db)
         return OfflineSyncEngine(
             queue = queue,
             api = api,
             pendingProvider = { queue.pendingForAccount(expectedAccount) },
+            mediaUploadApi = mediaApi,
+            onPhotoSynced = { path ->
+                retentionManager.deleteIfUploadedAndUnreferenced(path, pendingPhotosDir)
+            },
         )
     }
 

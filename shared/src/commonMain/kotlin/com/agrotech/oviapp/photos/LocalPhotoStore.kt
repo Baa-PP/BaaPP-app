@@ -40,6 +40,7 @@ expect object LocalPhotoFileOps {
     fun writeAtomically(directoryPath: String, fileName: String, bytes: ByteArray): String
     fun canonicalize(path: String): String?
     fun exists(path: String): Boolean
+    fun readBytes(path: String): ByteArray?
     fun deleteIfExists(path: String, allowedDirectoryPath: String? = null): Boolean
 }
 

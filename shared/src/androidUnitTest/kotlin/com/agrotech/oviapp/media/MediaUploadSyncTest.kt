@@ -1,0 +1,253 @@
+package com.agrotech.oviapp.media
+
+import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.agrotech.oviapp.db.OviAppDatabase
+import com.agrotech.oviapp.sync.KtorSyncBatchApi
+import com.agrotech.oviapp.sync.OfflineSyncEngine
+import com.agrotech.oviapp.sync.PendingSyncQueue
+import com.agrotech.oviapp.sync.SyncBatchRequest
+import com.agrotech.oviapp.sync.SyncEntityType
+import com.agrotech.oviapp.sync.SyncOperation
+import com.agrotech.oviapp.sync.SyncOutcome
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.respondError
+import io.ktor.client.request.HttpRequestData
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.ByteArrayContent
+import io.ktor.http.content.TextContent
+import io.ktor.http.headersOf
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class MediaUploadSyncTest {
+
+    private lateinit var database: OviAppDatabase
+    private lateinit var queue: PendingSyncQueue
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @BeforeTest
+    fun setUp() {
+        val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
+        OviAppDatabase.Schema.create(driver)
+        database = OviAppDatabase(driver)
+        queue = PendingSyncQueue(database, nowMillis = { 1_795_361_405_000L })
+    }
+
+    @Test
+    fun uploadsPhotoToPresignedUrlBeforeSendingBatchAndAttachesS3Key() = runTest {
+        val mutation = queue.writeAndEnqueue(
+            entityType = SyncEntityType.BIRTH_EVENT,
+            operation = SyncOperation.CREATE,
+            payloadJson = """{"id":"b1","evidencePhotoS3Key":null}""",
+            localPhotoPath = "/app/files/pending_photos/photo_1.webp",
+            accountId = "dueno",
+        ) {}
+
+        val webpBytes = byteArrayOf(
+            'R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(),
+            0, 0, 0, 0,
+            'W'.code.toByte(), 'E'.code.toByte(), 'B'.code.toByte(), 'P'.code.toByte(),
+        )
+
+        val requests = mutableListOf<HttpRequestData>()
+        var capturedBatch: SyncBatchRequest? = null
+        val client = HttpClient(MockEngine { request ->
+            requests += request
+            when {
+                request.url.encodedPath.endsWith("/api/v1/media/presigned-upload") -> {
+                    val reqBody = json.decodeFromString<PresignedUploadRequest>(
+                        (request.body as TextContent).text,
+                    )
+                    assertEquals("image/webp", reqBody.contentType)
+                    assertEquals(webpBytes.size.toLong(), reqBody.sizeBytes)
+                    assertEquals("births", reqBody.category)
+                    assertEquals("Bearer jwt-token", request.headers[HttpHeaders.Authorization])
+                    respond(
+                        content = """
+                            {
+                              "uploadUrl": "https://s3.us-east-2.amazonaws.com/bucket/r1/births/p1.webp?X-Amz-Signature=sig",
+                              "s3Key": "r1/births/p1.webp",
+                              "expiresInSeconds": 300
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                request.url.host.contains("amazonaws.com") -> {
+                    assertEquals(HttpMethod.Put, request.method)
+                    assertNull(request.headers[HttpHeaders.Authorization], "S3 PUT no debe llevar Authorization")
+                    val putBytes = (request.body as ByteArrayContent).bytes()
+                    assertTrue(putBytes.contentEquals(webpBytes))
+                    respond(content = "", status = HttpStatusCode.OK)
+                }
+                request.url.encodedPath.endsWith("/api/v1/sync/batch") -> {
+                    capturedBatch = json.decodeFromString<SyncBatchRequest>(
+                        (request.body as TextContent).text,
+                    )
+                    respond(
+                        content = """{"results":[{"mutation_id":"${mutation.mutationId}","status":"APPLIED"}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                else -> error("Unexpected request: ${request.url}")
+            }
+        })
+
+        val cleanedPaths = mutableListOf<String>()
+        val engine = OfflineSyncEngine(
+            queue = queue,
+            api = KtorSyncBatchApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            pendingProvider = { queue.pendingForAccount("dueno") },
+            mediaUploadApi = KtorMediaUploadApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            readPhotoBytes = { webpBytes },
+            onPhotoSynced = { cleanedPaths += it },
+        )
+
+        val outcome = engine.syncPending()
+
+        assertEquals(SyncOutcome.Success(syncedCount = 1, failedCount = 0), outcome)
+        assertEquals(
+            listOf(
+                "/api/v1/media/presigned-upload",
+                "/bucket/r1/births/p1.webp",
+                "/api/v1/sync/batch",
+            ),
+            requests.map { it.url.encodedPath },
+        )
+        val payloadObj = capturedBatch!!.mutations.single().payload.jsonObject
+        assertEquals("r1/births/p1.webp", payloadObj["s3Key"]?.jsonPrimitive?.contentOrNull)
+        assertEquals("r1/births/p1.webp", payloadObj["evidencePhotoS3Key"]?.jsonPrimitive?.contentOrNull)
+        assertEquals(listOf("/app/files/pending_photos/photo_1.webp"), cleanedPaths)
+        assertEquals(0L, queue.pendingCountForAccount("dueno"))
+    }
+
+    @Test
+    fun retryAfterBatchFailureReusesPersistedS3KeyWithoutReuploadingPhoto() = runTest {
+        val mutation = queue.writeAndEnqueue(
+            entityType = SyncEntityType.ANIMAL,
+            operation = SyncOperation.CREATE,
+            payloadJson = """{"id":"a1","photoS3Key":null}""",
+            localPhotoPath = "/app/files/pending_photos/animal_1.jpg",
+            accountId = "dueno",
+        ) {}
+
+        val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        var presignCalls = 0
+        var s3PutCalls = 0
+        var batchCalls = 0
+
+        val client = HttpClient(MockEngine { request ->
+            when {
+                request.url.encodedPath.endsWith("/api/v1/media/presigned-upload") -> {
+                    presignCalls += 1
+                    respond(
+                        content = """{"uploadUrl":"https://s3.us-east-2.amazonaws.com/bucket/r1/animals/a1.jpg","s3Key":"r1/animals/a1.jpg","expiresInSeconds":300}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                request.url.host.contains("amazonaws.com") -> {
+                    s3PutCalls += 1
+                    respond(content = "", status = HttpStatusCode.OK)
+                }
+                request.url.encodedPath.endsWith("/api/v1/sync/batch") -> {
+                    batchCalls += 1
+                    if (batchCalls == 1) {
+                        respondError(HttpStatusCode.ServiceUnavailable)
+                    } else {
+                        val batch = json.decodeFromString<SyncBatchRequest>((request.body as TextContent).text)
+                        val obj = batch.mutations.single().payload.jsonObject
+                        assertEquals("r1/animals/a1.jpg", obj["photoS3Key"]?.jsonPrimitive?.contentOrNull)
+                        respond(
+                            content = """{"results":[{"mutation_id":"${mutation.mutationId}","status":"APPLIED"}]}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                }
+                else -> error("Unexpected request: ${request.url}")
+            }
+        })
+
+        val engine = OfflineSyncEngine(
+            queue = queue,
+            api = KtorSyncBatchApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            pendingProvider = { queue.pendingForAccount("dueno") },
+            mediaUploadApi = KtorMediaUploadApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            readPhotoBytes = { jpegBytes },
+        )
+
+        val first = engine.syncPending()
+        assertIs<SyncOutcome.RetryLater>(first)
+        assertEquals(1, presignCalls)
+        assertEquals(1, s3PutCalls)
+        assertEquals(1, batchCalls)
+
+        val second = engine.syncPending()
+        assertEquals(SyncOutcome.Success(syncedCount = 1, failedCount = 0), second)
+        assertEquals(1, presignCalls, "No debe pedir otra URL pre-firmada si el s3Key ya se persistió")
+        assertEquals(1, s3PutCalls, "No debe volver a subir la foto a S3 si ya se subió")
+        assertEquals(2, batchCalls)
+    }
+
+    @Test
+    fun failedS3PutReturnsRetryLaterAndDoesNotSendBatch() = runTest {
+        queue.writeAndEnqueue(
+            entityType = SyncEntityType.BIRTH_EVENT,
+            operation = SyncOperation.CREATE,
+            payloadJson = """{"id":"b1"}""",
+            localPhotoPath = "/app/files/pending_photos/photo_1.jpg",
+            accountId = "dueno",
+        ) {}
+
+        var batchCalled = false
+        val client = HttpClient(MockEngine { request ->
+            when {
+                request.url.encodedPath.endsWith("/api/v1/media/presigned-upload") -> {
+                    respond(
+                        content = """{"uploadUrl":"https://s3.us-east-2.amazonaws.com/bucket/r1/births/p1.jpg","s3Key":"r1/births/p1.jpg","expiresInSeconds":300}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                request.url.host.contains("amazonaws.com") -> {
+                    respondError(HttpStatusCode.InternalServerError)
+                }
+                request.url.encodedPath.endsWith("/api/v1/sync/batch") -> {
+                    batchCalled = true
+                    respondError(HttpStatusCode.InternalServerError)
+                }
+                else -> error("Unexpected request: ${request.url}")
+            }
+        })
+
+        val engine = OfflineSyncEngine(
+            queue = queue,
+            api = KtorSyncBatchApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            pendingProvider = { queue.pendingForAccount("dueno") },
+            mediaUploadApi = KtorMediaUploadApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            readPhotoBytes = { byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x00) },
+        )
+
+        val outcome = engine.syncPending()
+        assertIs<SyncOutcome.RetryLater>(outcome)
+        assertTrue(!batchCalled, "El lote no debe enviarse si falló la subida a S3")
+        assertEquals(1L, queue.pendingCountForAccount("dueno"))
+    }
+}

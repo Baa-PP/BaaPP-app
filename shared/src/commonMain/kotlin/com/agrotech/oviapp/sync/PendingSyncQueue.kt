@@ -148,4 +148,8 @@ class PendingSyncQueue(
             mutationIds.forEach { queries.markSyncEventCompleted(it) }
         }
     }
+
+    fun updatePayloadJson(mutationId: String, payloadJson: String) {
+        queries.updateSyncEventPayload(payloadJson = payloadJson, mutationId = mutationId)
+    }
 }
