@@ -164,6 +164,12 @@ class PendingSyncQueue(
                     id = animalId,
                     occurredAt = occurredAt,
                 )
+                if (changedRows() == 0L) {
+                    val existing = queries.selectAnimalById(animalId).executeAsOneOrNull()
+                    check(existing != null && !existing.photo_s3_key.isNullOrBlank()) {
+                        "No se pudo persistir photo_s3_key en local_animals para $animalId"
+                    }
+                }
             }
             mutationIds.forEach { queries.markSyncEventCompleted(it) }
         }

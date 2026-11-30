@@ -145,7 +145,37 @@ class MediaUploadSyncTest {
             payloadJson = """{"id":"a1","photoS3Key":null}""",
             localPhotoPath = "/app/files/pending_photos/animal_1.jpg",
             accountId = "dueno",
-        ) {}
+        ) {
+            database.oviAppDatabaseQueries.insertAnimal(
+                id = "a1",
+                ranch_id = "r1",
+                folio_interno = "A-001",
+                siniiga_chip = null,
+                registro_uno = null,
+                adn = null,
+                breed = "DORPER",
+                color = "Blanco",
+                sex = "FEMALE",
+                birth_date = "2026-01-01",
+                weaning_date = null,
+                parturition_type = "SIMPLE",
+                conception_method = "MN",
+                sire_id = null,
+                dam_id = null,
+                external_sire_folio = null,
+                external_dam_folio = null,
+                entry_reason = "BIRTH",
+                criador_name = null,
+                photo_s3_key = null,
+                birth_event_id = null,
+                mortality_date = null,
+                mortality_cause = null,
+                life_stage = "LAMB_LACTATING",
+                reproductive_status = "EMPTY",
+                status = "ACTIVE",
+                updated_at = "2026-11-22T15:30:05.000Z",
+            )
+        }
 
         val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
         var presignCalls = 0
@@ -204,6 +234,10 @@ class MediaUploadSyncTest {
         assertEquals(1, presignCalls, "No debe pedir otra URL pre-firmada si el s3Key ya se persistió")
         assertEquals(1, s3PutCalls, "No debe volver a subir la foto a S3 si ya se subió")
         assertEquals(2, batchCalls)
+        assertEquals(
+            "r1/animals/a1.jpg",
+            database.oviAppDatabaseQueries.selectAnimalById("a1").executeAsOne().photo_s3_key,
+        )
     }
 
     @Test
