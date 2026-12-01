@@ -2,6 +2,7 @@ package com.agrotech.oviapp.android
 
 import android.content.Context
 import app.cash.sqldelight.db.SqlDriver
+import com.agrotech.oviapp.android.photos.PendingPhotoManager
 import com.agrotech.oviapp.animals.data.SqlDelightAnimalCommandRepository
 import com.agrotech.oviapp.animals.data.SqlDelightAnimalInventoryRepository
 import com.agrotech.oviapp.animals.domain.repository.AnimalCommandRepository
@@ -18,8 +19,12 @@ import com.agrotech.oviapp.births.data.SqlDelightBirthEventRepository
 import com.agrotech.oviapp.births.domain.repository.BirthEventRepository
 import com.agrotech.oviapp.db.DatabaseDriverFactory
 import com.agrotech.oviapp.db.OviAppDatabase
+import com.agrotech.oviapp.media.KtorMediaUploadApi
 import com.agrotech.oviapp.notifications.DeviceTokenRequest
 import com.agrotech.oviapp.notifications.KtorDeviceTokenApi
+import com.agrotech.oviapp.photos.LocalPhotoFileOps
+import com.agrotech.oviapp.photos.LocalPhotoRetentionManager
+import com.agrotech.oviapp.photos.PhotoCompressionConfig
 import com.agrotech.oviapp.summary.RanchSummaryUseCase
 import com.agrotech.oviapp.sync.KtorSyncBatchApi
 import com.agrotech.oviapp.sync.OfflineSyncEngine
@@ -32,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Raíz de composición única del proceso: comparte un único SqlDriver (WAL), OviAppDatabase,
@@ -45,6 +51,7 @@ class AppContainer internal constructor(
     private val deleteSessionPrefs: () -> Boolean,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val apiBaseUrlProvider: () -> String = { AppConfig.apiBaseUrl },
+    private val filesDirProvider: () -> File? = { null },
 ) {
     constructor(context: Context) : this(appContext = context.applicationContext, marker = false)
 
@@ -61,6 +68,7 @@ class AppContainer internal constructor(
         deleteSessionPrefs = {
             appContext.deleteSharedPreferences(SECURE_SESSION_PREFS_NAME)
         },
+        filesDirProvider = { appContext.filesDir },
     )
 
     private val lock = Any()
@@ -153,30 +161,71 @@ class AppContainer internal constructor(
     suspend fun syncNow(): SyncOutcome = syncGate.withLock {
         withContext(ioDispatcher) {
             val storage = sessionStorage()
-            val snapshotAccount = SessionAuthorizationGuard.normalizeAccountId(storage.getSession()?.username)
+            val snapshotSession = storage.getSession()
+            val snapshotAccount = SessionAuthorizationGuard.normalizeAccountId(snapshotSession?.username)
                 ?: return@withContext SyncOutcome.NotAuthenticated
-            val queue = PendingSyncQueue(database())
-            val api = KtorSyncBatchApi.withAuth(
-                httpClient = httpClient(),
-                baseUrl = apiBaseUrlProvider(),
-            ) {
+            val snapshotSessionId = snapshotSession?.sessionId
+            val snapshotRanchId = snapshotSession?.ranchId
+            val db = database()
+            val queue = PendingSyncQueue(db)
+            val client = httpClient()
+            val baseUrl = apiBaseUrlProvider()
+            val authProvider: suspend () -> SyncBatchAuth? = {
                 val session = storage.getSession()
                 val currentAccount = SessionAuthorizationGuard.normalizeAccountId(session?.username)
-                if (session != null && currentAccount == snapshotAccount) {
+                if (session != null &&
+                    currentAccount == snapshotAccount &&
+                    session.sessionId == snapshotSessionId &&
+                    session.ranchId == snapshotRanchId
+                ) {
                     SyncBatchAuth(accessToken = session.accessToken, ranchId = session.ranchId)
                 } else {
                     null
                 }
             }
+            val api = KtorSyncBatchApi.withAuth(
+                httpClient = client,
+                baseUrl = baseUrl,
+                auth = authProvider,
+            )
+            val mediaApi = KtorMediaUploadApi.withAuth(
+                httpClient = client,
+                baseUrl = baseUrl,
+                auth = authProvider,
+            )
+            val filesDir = filesDirProvider()
+            val retentionManager = LocalPhotoRetentionManager(db)
             OfflineSyncEngine(
                 queue = queue,
                 api = api,
                 pendingProvider = { queue.pendingForAccount(snapshotAccount) },
+                mediaUploadApi = mediaApi,
+                readPhotoBytes = { path ->
+                    filesDir?.let {
+                        PendingPhotoManager.readOwnedLocalPhotoBytes(
+                            filesDir = it,
+                            path = path,
+                            maxBytes = PhotoCompressionConfig.MAX_TARGET_BYTES,
+                        )
+                    } ?: LocalPhotoFileOps.readBytes(path)
+                },
+                onPhotoSynced = { path ->
+                    filesDir?.let { dir ->
+                        PhotoCompressionConfig.OWNED_PENDING_PHOTO_DIRS.forEach { subDir ->
+                            val allowedDir = runCatching { File(dir, subDir).canonicalPath }.getOrNull()
+                            if (allowedDir != null) {
+                                retentionManager.deleteIfUploadedAndUnreferenced(path, allowedDir)
+                            }
+                        }
+                    }
+                },
             ).syncPending(
                 isAuthenticated = {
                     val session = storage.getSession()
                     !session?.accessToken.isNullOrBlank() &&
-                        SessionAuthorizationGuard.normalizeAccountId(session?.username) == snapshotAccount
+                        session?.sessionId == snapshotSessionId &&
+                        session.ranchId == snapshotRanchId &&
+                        SessionAuthorizationGuard.normalizeAccountId(session.username) == snapshotAccount
                 },
             )
         }

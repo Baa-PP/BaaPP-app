@@ -158,6 +158,17 @@ UPDATE pending_sync_events
 SET sync_status = 'SYNCED'
 WHERE mutation_id = ?;
 
+updateSyncEventPayload:
+UPDATE pending_sync_events
+SET payload_json = :payloadJson
+WHERE mutation_id = :mutationId AND sync_status = 'PENDING';
+
+updateAnimalPhotoS3Key:
+UPDATE local_animals
+SET photo_s3_key = :photoS3Key
+WHERE id = :id
+  AND (updated_at <= :occurredAt OR photo_s3_key IS NULL);
+
 -- Queries: local_animals (paginated & indexed)
 selectAnimalsByRanchPaged:
 SELECT * FROM local_animals

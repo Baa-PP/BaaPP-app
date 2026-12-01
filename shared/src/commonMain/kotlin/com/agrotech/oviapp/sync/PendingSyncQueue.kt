@@ -156,4 +156,30 @@ class PendingSyncQueue(
             mutationIds.forEach { queries.markSyncEventCompleted(it) }
         }
     }
+
+    fun updatePayloadJson(mutationId: String, payloadJson: String) {
+        queries.updateSyncEventPayload(payloadJson = payloadJson, mutationId = mutationId)
+    }
+
+    fun markSyncedAndPersistAnimalPhotos(
+        mutationIds: Collection<String>,
+        animalPhotoUpdates: List<Triple<String, String, String>>,
+    ) {
+        database.transaction {
+            animalPhotoUpdates.forEach { (animalId, photoS3Key, occurredAt) ->
+                queries.updateAnimalPhotoS3Key(
+                    photoS3Key = photoS3Key,
+                    id = animalId,
+                    occurredAt = occurredAt,
+                )
+                if (changedRows() == 0L) {
+                    val existing = queries.selectAnimalById(animalId).executeAsOneOrNull()
+                    check(existing != null && !existing.photo_s3_key.isNullOrBlank()) {
+                        "No se pudo persistir photo_s3_key en local_animals para $animalId"
+                    }
+                }
+            }
+            mutationIds.forEach { queries.markSyncEventCompleted(it) }
+        }
+    }
 }

@@ -226,6 +226,13 @@ actual object LocalPhotoFileOps {
         return file.exists() && file.isFile && file.canRead()
     }
 
+    actual fun readBytes(path: String): ByteArray? {
+        if (path.isBlank()) return null
+        val file = File(path.trim())
+        if (!file.exists() || !file.isFile || !file.canRead()) return null
+        return runCatching { file.readBytes() }.getOrNull()
+    }
+
     actual fun deleteIfExists(path: String, allowedDirectoryPath: String?): Boolean {
         if (path.isBlank()) return false
         val targetFile = runCatching { File(path.trim()).canonicalFile }.getOrNull() ?: return false
