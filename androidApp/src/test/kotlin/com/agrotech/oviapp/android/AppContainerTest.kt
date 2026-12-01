@@ -18,6 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -25,6 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
@@ -59,7 +61,7 @@ class AppContainerTest {
                 true
             },
             ioDispatcher = Dispatchers.Unconfined,
-            apiBaseUrl = "https://api.baapp.mx/api/v1",
+            apiBaseUrlProvider = { "https://api.baapp.mx/api/v1" },
         )
 
         val depsBeforeLogout = container.appDependencies()
@@ -113,7 +115,7 @@ class AppContainerTest {
                 true
             },
             ioDispatcher = Dispatchers.IO,
-            apiBaseUrl = "https://api.baapp.mx/api/v1",
+            apiBaseUrlProvider = { "https://api.baapp.mx/api/v1" },
         )
 
         val depsBefore = container.appDependencies()
@@ -167,7 +169,7 @@ class AppContainerTest {
             },
             deleteSessionPrefs = { true },
             ioDispatcher = Dispatchers.Unconfined,
-            apiBaseUrl = "https://api.baapp.mx/api/v1",
+            apiBaseUrlProvider = { "https://api.baapp.mx/api/v1" },
         )
 
         // Cuenta coincide tras trim -> envía con el accessToken de esa instantánea.
@@ -237,13 +239,41 @@ class AppContainerTest {
                 sessionClearedInUi = true
             }
         }
-        logoutEntered.await()
+        withTimeout(5_000) { logoutEntered.await() }
         parentJob.cancel()
         allowLogoutFinish.complete(Unit)
         logoutJob.join()
 
         assertNull(storage.getSession())
         assertTrue(sessionClearedInUi)
+    }
+
+    @Test
+    fun appContainerConstructionDefersApiBaseUrlValidationUntilUsed() = runBlocking {
+        val prefsBacking = AtomicReference<AuthSession?>(
+            AuthSession(
+                accessToken = "tok-1",
+                username = "alice",
+                role = "OWNER",
+                ranchId = "r1",
+                sessionId = "s1",
+            )
+        )
+        // La construcción no debe lanzar SecurityException; solo al usarla (p. ej. en initializeInternal / syncNow).
+        val container = AppContainer(
+            createDatabaseDriver = { dummySqlDriver() },
+            createSessionStorage = { BackingSessionStorage(prefsBacking, generation = 1) },
+            createAuthService = { FakeAuthService() },
+            createHttpClient = { _ -> HttpClient(MockEngine { respond("", HttpStatusCode.NoContent) }) },
+            deleteSessionPrefs = { true },
+            ioDispatcher = Dispatchers.Unconfined,
+            apiBaseUrlProvider = { AppConfig.normalizeApiBaseUrl("http://staging.baapp.mx") },
+        )
+
+        assertFailsWith<SecurityException> {
+            container.registerDeviceToken(DeviceTokenRequest("fcm-1"), expectedAccountId = "alice")
+        }
+        Unit
     }
 
     private fun dummySqlDriver(): SqlDriver =

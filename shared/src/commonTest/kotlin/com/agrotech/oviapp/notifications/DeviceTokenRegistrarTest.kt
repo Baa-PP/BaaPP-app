@@ -173,6 +173,32 @@ class DeviceTokenRegistrarTest {
         assertNull(store.registeredToken)
     }
 
+    @Test
+    fun postSendSessionLookupFailureRetriesInsteadOfReportingNotLoggedIn() = runTest {
+        val api = FakeDeviceTokenApi()
+        val store = InMemoryDeviceTokenStore()
+        var failLookup = true
+        val registrar = DeviceTokenRegistrar(
+            api = api,
+            store = store,
+            currentAccountId = {
+                if (failLookup) error("KeyStore temporalmente no disponible") else "user-a"
+            },
+        )
+        registrar.onNewToken("token-1")
+
+        val firstAttempt = registrar.registerIfNeeded(accountId = "user-a")
+        assertIs<DeviceTokenRegistration.RetryLater>(firstAttempt)
+        assertNull(store.registeredAccount)
+        assertNull(store.registeredToken)
+
+        failLookup = false
+        val secondAttempt = registrar.registerIfNeeded(accountId = "user-a")
+        assertIs<DeviceTokenRegistration.Registered>(secondAttempt)
+        assertEquals("user-a", store.registeredAccount)
+        assertEquals("token-1", store.registeredToken)
+    }
+
     private class FakeDeviceTokenApi(
         private var failuresBeforeSuccess: Int = 0,
         private var gate: CompletableDeferred<Unit>? = null,
@@ -186,6 +212,16 @@ class DeviceTokenRegistrarTest {
                 error("Sin señal")
             }
             sent += request
+        }
+
+        override suspend fun registerForAccount(
+            request: DeviceTokenRequest,
+            expectedAccountId: String,
+            isGenerationCurrent: suspend () -> Boolean,
+        ): String? {
+            if (!isGenerationCurrent()) return null
+            register(request)
+            return expectedAccountId
         }
     }
 }

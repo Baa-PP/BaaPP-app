@@ -66,6 +66,7 @@ fun HomeScreen(
     pendingSyncCount: Long = 0L,
     unownedPendingSyncCount: Long = 0L,
     isSyncing: Boolean = false,
+    isLoggingOut: Boolean = false,
     syncFeedback: String? = null,
     onSyncFeedbackShown: () -> Unit = {},
     onSyncNowClick: () -> Unit = {},
@@ -122,7 +123,7 @@ fun HomeScreen(
                     }
                 },
                 actions = {
-                    TextButtonAction(text = "Salir", onClick = onLogoutClick)
+                    TextButtonAction(text = "Salir", enabled = !isLoggingOut, onClick = onLogoutClick)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -210,7 +211,7 @@ fun HomeScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Button(
                         onClick = onSyncNowClick,
-                        enabled = !isSyncing,
+                        enabled = !isSyncing && !isLoggingOut,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 56.dp),
@@ -231,7 +232,7 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                         OutlinedButton(
                             onClick = onClaimUnownedPendingClick,
-                            enabled = !isSyncing,
+                            enabled = !isSyncing && !isLoggingOut,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp),
@@ -283,6 +284,7 @@ fun HomeScreen(
                                             onOpenInventoryClick()
                                         }
                                     },
+                                    enabled = !isLoggingOut,
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 56.dp),
@@ -301,6 +303,7 @@ fun HomeScreen(
                                             onOpenRegisterAnimalClick()
                                         }
                                     },
+                                    enabled = !isLoggingOut,
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 56.dp),
@@ -328,6 +331,7 @@ fun HomeScreen(
                                     onOpenInventoryClick()
                                 }
                             },
+                            enabled = !isLoggingOut,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp),
@@ -359,6 +363,7 @@ fun HomeScreen(
                                     onOpenBirthEventClick()
                                 }
                             },
+                            enabled = !isLoggingOut,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp),
@@ -384,6 +389,7 @@ fun HomeScreen(
                                     onOpenSavedBirthsClick()
                                 }
                             },
+                            enabled = !isLoggingOut,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp),
@@ -397,6 +403,7 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
                             onClick = { showUpcomingNotice("Corrección auditada de parto disponible para Técnico") },
+                            enabled = !isLoggingOut,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp),
@@ -433,6 +440,7 @@ fun HomeScreen(
                         if (capabilities.canReadInventory) {
                             OutlinedButton(
                                 onClick = { showUpcomingNotice("Historial de pesajes disponible en APP-15") },
+                                enabled = !isLoggingOut,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 56.dp),
@@ -445,6 +453,7 @@ fun HomeScreen(
                         if (capabilities.canCapture) {
                             Button(
                                 onClick = { showUpcomingNotice("Captura de pesaje disponible en APP-15") },
+                                enabled = !isLoggingOut,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 56.dp),
@@ -471,6 +480,7 @@ fun HomeScreen(
                 ) {
                     OutlinedButton(
                         onClick = { showUpcomingNotice("Exportación de reportes disponible próximamente") },
+                        enabled = !isLoggingOut,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 56.dp),
@@ -485,20 +495,24 @@ fun HomeScreen(
 
             OutlinedButton(
                 onClick = onLogoutClick,
+                enabled = !isLoggingOut,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 56.dp),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Text("Cerrar Sesión Segura", color = MaterialTheme.colorScheme.error)
+                Text(
+                    text = if (isLoggingOut) "Cerrando sesión..." else "Cerrar Sesión Segura",
+                    color = MaterialTheme.colorScheme.error
+                )
             }
         }
     }
 }
 
 @Composable
-private fun TextButtonAction(text: String, onClick: () -> Unit) {
-    TextButton(onClick = onClick) {
+private fun TextButtonAction(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    TextButton(onClick = onClick, enabled = enabled) {
         Text(text = text, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
     }
 }

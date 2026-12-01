@@ -98,6 +98,7 @@ internal fun MainApp(viewModel: MainAppViewModel) {
                 onSyncFeedbackShown = { viewModel.clearSyncFeedback() },
                 onSyncNowClick = { viewModel.syncNow() },
                 onClaimUnownedPendingClick = { viewModel.claimUnownedPendingMutations() },
+                isLoggingOut = viewModel.isLoggingOut,
                 onLogoutClick = { viewModel.logout() }
             )
         }
@@ -231,6 +232,7 @@ fun AppNavigation(
     onSyncFeedbackShown: () -> Unit = {},
     onSyncNowClick: () -> Unit = {},
     onClaimUnownedPendingClick: () -> Unit = {},
+    isLoggingOut: Boolean = false,
     onLogoutClick: (() -> Unit)? = null
 ) {
     var currentScreen by rememberSaveable(stateSaver = AppScreenSaver) {
@@ -246,7 +248,8 @@ fun AppNavigation(
     var inventoryLifeStage by rememberSaveable { mutableStateOf<LifeStage?>(null) }
     val inventoryListState = rememberLazyListState()
     var isLoading by remember { mutableStateOf(false) }
-    var isLoggingOut by remember { mutableStateOf(false) }
+    var localIsLoggingOut by remember { mutableStateOf(false) }
+    val logoutInProgress = isLoggingOut || localIsLoggingOut
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -264,7 +267,8 @@ fun AppNavigation(
     }
 
     // Tocar un aviso de destete abre la ficha del cordero, solo si es del rancho de la sesión activa.
-    LaunchedEffect(weaningAlert, session) {
+    LaunchedEffect(weaningAlert, session, logoutInProgress) {
+        if (logoutInProgress) return@LaunchedEffect
         val alert = weaningAlert ?: return@LaunchedEffect
         val activeSession = session ?: return@LaunchedEffect
         if (alert.ranchId == activeSession.ranchId) {
@@ -422,11 +426,13 @@ fun AppNavigation(
                     loadSummary = ranchSummary?.let { useCase ->
                         { ranchId -> withContext(Dispatchers.IO) { useCase.summary(ranchId) } }
                     },
+                    isLoggingOut = logoutInProgress,
                     onLogoutClick = {
+                        if (logoutInProgress) return@HomeScreen
                         if (onLogoutClick != null) {
                             onLogoutClick()
-                        } else if (!isLoggingOut) {
-                            isLoggingOut = true
+                        } else {
+                            localIsLoggingOut = true
                             scope.launch {
                                 try {
                                     performLogout(authRepository) {
@@ -435,28 +441,28 @@ fun AppNavigation(
                                         onSessionChange(null)
                                     }
                                 } finally {
-                                    isLoggingOut = false
+                                    localIsLoggingOut = false
                                 }
                             }
                         }
                     },
                     onOpenInventoryClick = {
-                        if (!session.ranchId.isNullOrBlank() && capabilities.canReadInventory) {
+                        if (!logoutInProgress && !session.ranchId.isNullOrBlank() && capabilities.canReadInventory) {
                             currentScreen = AppScreen.Inventory
                         }
                     },
                     onOpenRegisterAnimalClick = {
-                        if (!session.ranchId.isNullOrBlank() && capabilities.canCapture) {
+                        if (!logoutInProgress && !session.ranchId.isNullOrBlank() && capabilities.canCapture) {
                             currentScreen = AppScreen.AnimalForm(animalId = null)
                         }
                     },
                     onOpenBirthEventClick = {
-                        if (!session.ranchId.isNullOrBlank() && capabilities.canCapture) {
+                        if (!logoutInProgress && !session.ranchId.isNullOrBlank() && capabilities.canCapture) {
                             currentScreen = AppScreen.BirthEvent
                         }
                     },
                     onOpenSavedBirthsClick = {
-                        if (!session.ranchId.isNullOrBlank() && capabilities.canReadInventory) {
+                        if (!logoutInProgress && !session.ranchId.isNullOrBlank() && capabilities.canReadInventory) {
                             currentScreen = AppScreen.SavedBirthEvents
                         }
                     },
@@ -465,8 +471,8 @@ fun AppNavigation(
                     isSyncing = isSyncing,
                     syncFeedback = syncFeedback,
                     onSyncFeedbackShown = onSyncFeedbackShown,
-                    onSyncNowClick = onSyncNowClick,
-                    onClaimUnownedPendingClick = onClaimUnownedPendingClick
+                    onSyncNowClick = { if (!logoutInProgress) onSyncNowClick() },
+                    onClaimUnownedPendingClick = { if (!logoutInProgress) onClaimUnownedPendingClick() }
                 )
             }
         }

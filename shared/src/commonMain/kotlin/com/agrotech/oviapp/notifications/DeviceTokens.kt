@@ -36,11 +36,7 @@ interface DeviceTokenApi {
         request: DeviceTokenRequest,
         expectedAccountId: String,
         isGenerationCurrent: suspend () -> Boolean = { true },
-    ): String? {
-        if (!isGenerationCurrent()) return null
-        register(request)
-        return expectedAccountId
-    }
+    ): String?
 }
 
 /**
@@ -126,8 +122,7 @@ class DeviceTokenRegistrar(
             // Si hubo logout o cambio de cuenta mientras viajaba la petición, no se marca como registrada.
             val recorded = sessionLock.withLock {
                 val liveMatches = currentAccountId?.let { provider ->
-                    runCatching { provider()?.trim()?.takeIf { it.isNotEmpty() } == capturedAccount }
-                        .getOrDefault(false)
+                    provider()?.trim()?.takeIf { it.isNotEmpty() } == capturedAccount
                 } ?: true
                 if (store.sessionGeneration == generation && liveMatches) {
                     store.registeredAccount = capturedAccount
@@ -160,6 +155,7 @@ class KtorDeviceTokenApi(
     private val httpClient: HttpClient,
     baseUrl: String,
     private val accessToken: suspend () -> String?,
+    private val accessTokenForAccount: (suspend (expectedAccountId: String) -> String?)? = null,
 ) : DeviceTokenApi {
     // encodeDefaults: sin esto "platform" (valor por defecto) no viajaría en el cuerpo.
     private val requestJson = Json { encodeDefaults = true }
@@ -168,6 +164,24 @@ class KtorDeviceTokenApi(
 
     override suspend fun register(request: DeviceTokenRequest) {
         val jwt = accessToken() ?: throw DeviceTokenRegistrationException("No hay sesión para registrar el dispositivo.")
+        postDeviceToken(request, jwt)
+    }
+
+    override suspend fun registerForAccount(
+        request: DeviceTokenRequest,
+        expectedAccountId: String,
+        isGenerationCurrent: suspend () -> Boolean,
+    ): String? {
+        val expected = expectedAccountId.trim().takeIf { it.isNotEmpty() } ?: return null
+        val provider = accessTokenForAccount
+            ?: throw UnsupportedOperationException("KtorDeviceTokenApi requiere accessTokenForAccount para registerForAccount.")
+        if (!isGenerationCurrent()) return null
+        val jwt = provider(expected)?.takeIf { it.isNotBlank() } ?: return null
+        postDeviceToken(request, jwt)
+        return expected
+    }
+
+    private suspend fun postDeviceToken(request: DeviceTokenRequest, jwt: String) {
         val response: HttpResponse = httpClient.post(endpoint) {
             bearerAuth(jwt)
             contentType(ContentType.Application.Json)

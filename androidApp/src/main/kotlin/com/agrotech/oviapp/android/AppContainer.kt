@@ -44,7 +44,7 @@ class AppContainer internal constructor(
     private val createHttpClient: (SessionStorage) -> HttpClient,
     private val deleteSessionPrefs: () -> Boolean,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val apiBaseUrl: String = AppConfig.apiBaseUrl,
+    private val apiBaseUrlProvider: () -> String = { AppConfig.apiBaseUrl },
 ) {
     constructor(context: Context) : this(appContext = context.applicationContext, marker = false)
 
@@ -158,7 +158,7 @@ class AppContainer internal constructor(
             val queue = PendingSyncQueue(database())
             val api = KtorSyncBatchApi.withAuth(
                 httpClient = httpClient(),
-                baseUrl = apiBaseUrl,
+                baseUrl = apiBaseUrlProvider(),
             ) {
                 val session = storage.getSession()
                 val currentAccount = SessionAuthorizationGuard.normalizeAccountId(session?.username)
@@ -205,18 +205,28 @@ class AppContainer internal constructor(
         val expected = expectedAccountId.trim().takeIf { it.isNotEmpty() }
             ?: return@withLock null
         withContext(ioDispatcher) {
-            if (!isGenerationCurrent()) return@withContext null
-            val liveSession = sessionStorage().getSession() ?: return@withContext null
-            val token = liveSession.accessToken.takeIf { it.isNotBlank() } ?: return@withContext null
-            val liveAccount = resolveAccountKey(liveSession) ?: return@withContext null
-            if (liveAccount != expected) return@withContext null
-            if (!isGenerationCurrent()) return@withContext null
             KtorDeviceTokenApi(
                 httpClient = httpClient(),
-                baseUrl = apiBaseUrl,
-                accessToken = { token },
-            ).register(request)
-            liveAccount
+                baseUrl = apiBaseUrlProvider(),
+                accessToken = { null },
+                accessTokenForAccount = { boundAccount ->
+                    if (!isGenerationCurrent()) {
+                        null
+                    } else {
+                        val liveSession = sessionStorage().getSession()
+                        val liveAccount = liveSession?.let(::resolveAccountKey)
+                        if (liveSession != null && liveAccount == boundAccount) {
+                            liveSession.accessToken.takeIf { it.isNotBlank() }
+                        } else {
+                            null
+                        }
+                    }
+                },
+            ).registerForAccount(
+                request = request,
+                expectedAccountId = expected,
+                isGenerationCurrent = isGenerationCurrent,
+            )
         }
     }
 
