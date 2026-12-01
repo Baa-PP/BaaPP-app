@@ -201,13 +201,15 @@ class AppContainer internal constructor(
                 pendingProvider = { queue.pendingForAccount(snapshotAccount) },
                 mediaUploadApi = mediaApi,
                 readPhotoBytes = { path ->
-                    filesDir?.let {
+                    if (filesDir != null) {
                         PendingPhotoManager.readOwnedLocalPhotoBytes(
-                            filesDir = it,
+                            filesDir = filesDir,
                             path = path,
                             maxBytes = PhotoCompressionConfig.MAX_TARGET_BYTES,
                         )
-                    } ?: LocalPhotoFileOps.readBytes(path)
+                    } else {
+                        LocalPhotoFileOps.readBytes(path)
+                    }
                 },
                 onPhotoSynced = { path ->
                     filesDir?.let { dir ->

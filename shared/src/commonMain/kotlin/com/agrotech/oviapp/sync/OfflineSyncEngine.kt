@@ -157,7 +157,10 @@ class OfflineSyncEngine internal constructor(
                     }
 
                     try {
-                        queue.markSyncedAndPersistAnimalPhotos(syncedIds, animalPhotoUpdates)
+                        queue.markSyncedAndPersistAnimalPhotos(
+                            mutationIds = syncedIds,
+                            animalPhotoUpdates = animalPhotoUpdates,
+                        )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

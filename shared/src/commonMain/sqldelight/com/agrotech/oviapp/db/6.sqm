@@ -1,0 +1,1 @@
+ALTER TABLE local_animals ADD COLUMN photo_updated_at TEXT;

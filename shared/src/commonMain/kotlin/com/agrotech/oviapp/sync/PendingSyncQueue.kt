@@ -169,12 +169,17 @@ class PendingSyncQueue(
             animalPhotoUpdates.forEach { (animalId, photoS3Key, occurredAt) ->
                 queries.updateAnimalPhotoS3Key(
                     photoS3Key = photoS3Key,
-                    id = animalId,
                     occurredAt = occurredAt,
+                    id = animalId,
                 )
                 if (changedRows() == 0L) {
                     val existing = queries.selectAnimalById(animalId).executeAsOneOrNull()
-                    check(existing != null && !existing.photo_s3_key.isNullOrBlank()) {
+                    val existingPhotoTs = existing?.photo_updated_at
+                    val rejectedAsOlder = existing != null &&
+                        !existing.photo_s3_key.isNullOrBlank() &&
+                        existingPhotoTs != null &&
+                        existingPhotoTs > occurredAt
+                    check(rejectedAsOlder) {
                         "No se pudo persistir photo_s3_key en local_animals para $animalId"
                     }
                 }

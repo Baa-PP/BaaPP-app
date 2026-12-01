@@ -27,6 +27,7 @@ CREATE TABLE local_animals (
     reproductive_status TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'ACTIVE',
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    photo_updated_at TEXT,
     UNIQUE (ranch_id, folio_interno)
 );
 
@@ -165,9 +166,10 @@ WHERE mutation_id = :mutationId AND sync_status = 'PENDING';
 
 updateAnimalPhotoS3Key:
 UPDATE local_animals
-SET photo_s3_key = :photoS3Key
+SET photo_s3_key = :photoS3Key,
+    photo_updated_at = :occurredAt
 WHERE id = :id
-  AND (updated_at <= :occurredAt OR photo_s3_key IS NULL);
+  AND (photo_updated_at IS NULL OR photo_updated_at <= :occurredAt);
 
 -- Queries: local_animals (paginated & indexed)
 selectAnimalsByRanchPaged:
