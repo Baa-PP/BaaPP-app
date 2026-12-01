@@ -115,6 +115,7 @@ fun AnimalFormScreen(
     var localPhotoPath by rememberSaveable(ranchId, animalIdToEdit) { mutableStateOf<String?>(null) }
     var photoSizeBytes by rememberSaveable(ranchId, animalIdToEdit) { mutableStateOf<Int?>(null) }
     var photoS3Key by rememberSaveable(ranchId, animalIdToEdit) { mutableStateOf<String?>(null) }
+    var photoModified by rememberSaveable(ranchId, animalIdToEdit) { mutableStateOf(false) }
     var draftCreatedPhotos by rememberSaveable(
         ranchId,
         animalIdToEdit,
@@ -295,6 +296,7 @@ fun AnimalFormScreen(
                     localPhotoPath = newPath
                     photoSizeBytes = compressedSize
                     photoS3Key = null
+                    photoModified = true
                 } catch (e: CancellationException) {
                     createdPath?.let { path ->
                         withContext(NonCancellable + Dispatchers.IO) {
@@ -912,6 +914,7 @@ fun AnimalFormScreen(
                                     localPhotoPath = null
                                     photoSizeBytes = null
                                     photoS3Key = null
+                                    photoModified = true
                                 },
                                 enabled = !isCompressingPhoto && !isSaving
                             ) {
@@ -947,6 +950,7 @@ fun AnimalFormScreen(
                             criadorName = criadorName.takeIf { it.isNotBlank() },
                             localPhotoPath = localPhotoPath,
                             photoS3Key = photoS3Key,
+                            photoModified = photoModified,
                             lifeStage = lifeStage,
                             reproductiveStatus = reproductiveStatus
                         )

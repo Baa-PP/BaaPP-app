@@ -16,6 +16,7 @@ data class PendingMutation(
     val occurredAt: String,
     val payloadJson: String,
     val localPhotoPath: String?,
+    val sequence: Long = 0L,
 )
 
 /**
@@ -97,7 +98,8 @@ class PendingSyncQueue(
             local_photo_path = mutation.localPhotoPath,
             account_id = owner,
         )
-        return mutation
+        val assignedSequence = queries.selectSyncSequenceByMutationId(mutation.mutationId).executeAsOne()
+        return mutation.copy(sequence = assignedSequence)
     }
 
     /** Mutaciones PENDING en orden FIFO: el orden en que se escribieron en este celular. */
@@ -110,6 +112,7 @@ class PendingSyncQueue(
                 occurredAt = it.occurred_at,
                 payloadJson = it.payload_json,
                 localPhotoPath = it.local_photo_path,
+                sequence = it.sequence,
             )
         }
 
@@ -124,6 +127,7 @@ class PendingSyncQueue(
                 occurredAt = it.occurred_at,
                 payloadJson = it.payload_json,
                 localPhotoPath = it.local_photo_path,
+                sequence = it.sequence,
             )
         }
     }
@@ -163,22 +167,18 @@ class PendingSyncQueue(
 
     fun markSyncedAndPersistAnimalPhotos(
         mutationIds: Collection<String>,
-        animalPhotoUpdates: List<Triple<String, String, String>>,
+        animalPhotoUpdates: List<Triple<String, String, Long>>,
     ) {
         database.transaction {
-            animalPhotoUpdates.forEach { (animalId, photoS3Key, occurredAt) ->
+            animalPhotoUpdates.forEach { (animalId, photoS3Key, sequence) ->
                 queries.updateAnimalPhotoS3Key(
                     photoS3Key = photoS3Key,
-                    occurredAt = occurredAt,
+                    sequence = sequence,
                     id = animalId,
                 )
                 if (changedRows() == 0L) {
                     val existing = queries.selectAnimalById(animalId).executeAsOneOrNull()
-                    val existingPhotoTs = existing?.photo_updated_at
-                    val rejectedAsOlder = existing != null &&
-                        !existing.photo_s3_key.isNullOrBlank() &&
-                        existingPhotoTs != null &&
-                        existingPhotoTs > occurredAt
+                    val rejectedAsOlder = existing != null && existing.photo_sequence > sequence
                     check(rejectedAsOlder) {
                         "No se pudo persistir photo_s3_key en local_animals para $animalId"
                     }

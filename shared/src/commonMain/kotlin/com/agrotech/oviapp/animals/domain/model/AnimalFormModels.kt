@@ -32,6 +32,7 @@ data class AnimalFormState(
     val criadorName: String? = null,
     val localPhotoPath: String? = null,
     val photoS3Key: String? = null,
+    val photoModified: Boolean = false,
     val lifeStage: LifeStage = LifeStage.ADULT,
     val reproductiveStatus: ReproductiveStatus = ReproductiveStatus.EMPTY
 ) {

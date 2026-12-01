@@ -27,7 +27,7 @@ CREATE TABLE local_animals (
     reproductive_status TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'ACTIVE',
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    photo_updated_at TEXT,
+    photo_sequence INTEGER NOT NULL DEFAULT 0,
     UNIQUE (ranch_id, folio_interno)
 );
 
@@ -159,6 +159,10 @@ UPDATE pending_sync_events
 SET sync_status = 'SYNCED'
 WHERE mutation_id = ?;
 
+selectSyncSequenceByMutationId:
+SELECT sequence FROM pending_sync_events
+WHERE mutation_id = :mutationId;
+
 updateSyncEventPayload:
 UPDATE pending_sync_events
 SET payload_json = :payloadJson
@@ -167,9 +171,14 @@ WHERE mutation_id = :mutationId AND sync_status = 'PENDING';
 updateAnimalPhotoS3Key:
 UPDATE local_animals
 SET photo_s3_key = :photoS3Key,
-    photo_updated_at = :occurredAt
+    photo_sequence = :sequence
 WHERE id = :id
-  AND (photo_updated_at IS NULL OR photo_updated_at <= :occurredAt);
+  AND photo_sequence <= :sequence;
+
+updateAnimalPhotoSequence:
+UPDATE local_animals
+SET photo_sequence = :photoSequence
+WHERE id = :id;
 
 -- Queries: local_animals (paginated & indexed)
 selectAnimalsByRanchPaged:

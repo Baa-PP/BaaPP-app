@@ -286,7 +286,7 @@ class MediaUploadSyncTest {
     }
 
     @Test
-    fun twoConfirmedPhotoMutationsOnSameAnimalRetainLaterConfirmedPhotoKey() = runTest {
+    fun twoConfirmedPhotoMutationsOnSameAnimalRetainLaterConfirmedPhotoKeyEvenIfClockMovesBackward() = runTest {
         var clockMillis = 1_795_361_405_000L
         val timedQueue = PendingSyncQueue(database, nowMillis = { clockMillis })
         val m1 = timedQueue.writeAndEnqueue(
@@ -298,7 +298,8 @@ class MediaUploadSyncTest {
         ) {
             insertAnimal("a-two", "A-002", "2026-11-22T15:30:05.000Z")
         }
-        clockMillis += 1_000L
+        // Reloj retrocede 10s, pero la secuencia causal es mayor que m1.
+        clockMillis -= 10_000L
         val m2 = timedQueue.writeAndEnqueue(
             entityType = SyncEntityType.ANIMAL,
             operation = SyncOperation.UPDATE,
@@ -350,6 +351,68 @@ class MediaUploadSyncTest {
         assertEquals(
             "r1/animals/photo_v2.jpg",
             database.oviAppDatabaseQueries.selectAnimalById("a-two").executeAsOne().photo_s3_key,
+        )
+    }
+
+    @Test
+    fun olderConfirmationCannotRestorePhotoAfterLocalRemoval() = runTest {
+        val m1 = queue.writeAndEnqueue(
+            entityType = SyncEntityType.ANIMAL,
+            operation = SyncOperation.CREATE,
+            payloadJson = """{"id":"a-cleared","photoS3Key":null}""",
+            localPhotoPath = "/app/files/pending_animal_photos/photo_v1.jpg",
+            accountId = "dueno",
+        ) {
+            insertAnimal("a-cleared", "A-003", "2026-11-22T15:30:05.000Z")
+        }
+        val m2 = queue.writeAndEnqueue(
+            entityType = SyncEntityType.ANIMAL,
+            operation = SyncOperation.UPDATE,
+            payloadJson = """{"id":"a-cleared","photoS3Key":null}""",
+            localPhotoPath = null,
+            accountId = "dueno",
+        ) {
+            database.oviAppDatabaseQueries.updateAnimalPhotoSequence(photoSequence = 999L, id = "a-cleared")
+        }
+        database.oviAppDatabaseQueries.updateAnimalPhotoSequence(photoSequence = m2.sequence, id = "a-cleared")
+
+        val client = HttpClient(MockEngine { request ->
+            when {
+                request.url.encodedPath.endsWith("/api/v1/media/presigned-upload") -> respond(
+                    content = """{"uploadUrl":"https://s3.us-east-2.amazonaws.com/bucket/r1/animals/old.jpg","s3Key":"r1/animals/old.jpg","expiresInSeconds":300}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+                request.url.host.contains("amazonaws.com") -> respond(content = "", status = HttpStatusCode.OK)
+                request.url.encodedPath.endsWith("/api/v1/sync/batch") -> respond(
+                    content = """
+                        {
+                          "results": [
+                            {"mutation_id":"${m1.mutationId}","status":"APPLIED"},
+                            {"mutation_id":"${m2.mutationId}","status":"APPLIED"}
+                          ]
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+                else -> error("Unexpected request: ${request.url}")
+            }
+        })
+
+        val engine = OfflineSyncEngine(
+            queue = queue,
+            api = KtorSyncBatchApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            pendingProvider = { queue.pendingForAccount("dueno") },
+            mediaUploadApi = KtorMediaUploadApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            readPhotoBytes = { byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x00) },
+        )
+
+        val outcome = engine.syncPending()
+        assertEquals(SyncOutcome.Success(syncedCount = 2, failedCount = 0), outcome)
+        assertNull(
+            database.oviAppDatabaseQueries.selectAnimalById("a-cleared").executeAsOne().photo_s3_key,
+            "Una confirmación previa no debe restaurar la foto tras haberla quitado localmente",
         )
     }
 

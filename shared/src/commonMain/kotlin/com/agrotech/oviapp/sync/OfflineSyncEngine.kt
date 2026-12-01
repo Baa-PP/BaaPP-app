@@ -147,7 +147,7 @@ class OfflineSyncEngine internal constructor(
 
                 val syncedIds = response.resolvedSyncedIds(sentIds)
                 if (syncedIds.isNotEmpty()) {
-                    val animalPhotoUpdates = mutableListOf<Triple<String, String, String>>()
+                    val animalPhotoUpdates = mutableListOf<Triple<String, String, Long>>()
                     for (idx in chunk.indices) {
                         val mutation = chunk[idx]
                         if (mutation.mutationId !in syncedIds) continue
@@ -200,14 +200,14 @@ class OfflineSyncEngine internal constructor(
     private fun extractAnimalPhotoUpdate(
         mutation: PendingMutation,
         payload: JsonElement,
-    ): Triple<String, String, String>? {
+    ): Triple<String, String, Long>? {
         if (mutation.entityType != SyncEntityType.ANIMAL) return null
         val obj = payload as? JsonObject ?: return null
         val s3Key = (obj["photoS3Key"] ?: obj["s3Key"])?.jsonPrimitive?.contentOrNull
             ?.takeIf { it.isNotBlank() } ?: return null
         val animalId = (obj["id"] ?: obj["animalId"])?.jsonPrimitive?.contentOrNull
             ?.takeIf { it.isNotBlank() } ?: return null
-        return Triple(animalId, s3Key, mutation.occurredAt)
+        return Triple(animalId, s3Key, mutation.sequence)
     }
 
     private fun parsePayload(payloadJson: String): JsonElement =
