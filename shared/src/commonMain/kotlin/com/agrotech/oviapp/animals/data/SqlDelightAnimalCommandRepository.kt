@@ -173,10 +173,21 @@ class SqlDelightAnimalCommandRepository(
                 }
 
                 val mutation = if (isEdit && existingAnimal != null) {
+                    val pendingLocalPhoto = if (!formState.photoModified && existingAnimal.photo_s3_key.isNullOrBlank()) {
+                        formState.localPhotoPath
+                            ?: queries.selectLatestLocalPhotoByAnimalId(animalId).executeAsOneOrNull()?.local_photo_path
+                    } else {
+                        null
+                    }
                     val resolvedPhotoS3Key = if (formState.photoModified) {
                         formState.photoS3Key
                     } else {
                         existingAnimal.photo_s3_key ?: formState.photoS3Key
+                    }
+                    val resolvedLocalPhotoPath = if (formState.photoModified) {
+                        formState.localPhotoPath
+                    } else {
+                        pendingLocalPhoto
                     }
                     val payload = AnimalUpdatePayload(
                         animalId = animalId,
@@ -209,7 +220,7 @@ class SqlDelightAnimalCommandRepository(
                         entityType = SyncEntityType.ANIMAL,
                         operation = SyncOperation.UPDATE,
                         payloadJson = json.encodeToString(payload),
-                        localPhotoPath = if (formState.photoModified) formState.localPhotoPath else null,
+                        localPhotoPath = resolvedLocalPhotoPath,
                         accountId = capturedAccountId,
                     ) {
                         val live = sessionStorage.getSession()

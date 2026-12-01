@@ -75,6 +75,7 @@ class OfflineSyncEngine internal constructor(
 
             var totalSynced = 0
             var totalFailed = 0
+            val uploadedKeysByPath = mutableMapOf<String, String>()
 
             for (chunk in pending.chunked(batchSize)) {
                 val dtoList = ArrayList<SyncBatchMutationDto>(chunk.size)
@@ -82,37 +83,42 @@ class OfflineSyncEngine internal constructor(
                     var payloadElement = parsePayload(mutation.payloadJson)
                     val photoPath = mutation.localPhotoPath?.takeIf { it.isNotBlank() }
                     if (photoPath != null && mediaUploadApi != null && !hasUploadedS3Key(payloadElement)) {
-                        val photoBytes = readPhotoBytes(photoPath)
-                        if (photoBytes == null || photoBytes.isEmpty()) {
-                            return@withLock SyncOutcome.RetryLater(
-                                reason = "No se pudo leer la fotografía local para subirla.",
-                            )
-                        }
-                        val contentType = detectContentType(photoPath, photoBytes)
-                        val category = categoryFor(mutation.entityType)
-                        val s3Key = try {
-                            val presigned = mediaUploadApi.requestPresignedUpload(
-                                PresignedUploadRequest(
+                        val cachedKey = uploadedKeysByPath[photoPath]
+                        val s3Key = if (cachedKey != null) {
+                            cachedKey
+                        } else {
+                            val photoBytes = readPhotoBytes(photoPath)
+                            if (photoBytes == null || photoBytes.isEmpty()) {
+                                return@withLock SyncOutcome.RetryLater(
+                                    reason = "No se pudo leer la fotografía local para subirla.",
+                                )
+                            }
+                            val contentType = detectContentType(photoPath, photoBytes)
+                            val category = categoryFor(mutation.entityType)
+                            try {
+                                val presigned = mediaUploadApi.requestPresignedUpload(
+                                    PresignedUploadRequest(
+                                        contentType = contentType,
+                                        sizeBytes = photoBytes.size.toLong(),
+                                        category = category,
+                                    ),
+                                )
+                                mediaUploadApi.uploadToPresignedUrl(
+                                    uploadUrl = presigned.uploadUrl,
                                     contentType = contentType,
-                                    sizeBytes = photoBytes.size.toLong(),
-                                    category = category,
-                                ),
-                            )
-                            mediaUploadApi.uploadToPresignedUrl(
-                                uploadUrl = presigned.uploadUrl,
-                                contentType = contentType,
-                                bytes = photoBytes,
-                            )
-                            presigned.s3Key
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: MediaUploadAuthException) {
-                            return@withLock SyncOutcome.NotAuthenticated
-                        } catch (e: Exception) {
-                            return@withLock SyncOutcome.RetryLater(
-                                reason = e.message ?: "No se pudo subir la fotografía a S3.",
-                                cause = e,
-                            )
+                                    bytes = photoBytes,
+                                )
+                                presigned.s3Key.also { uploadedKeysByPath[photoPath] = it }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: MediaUploadAuthException) {
+                                return@withLock SyncOutcome.NotAuthenticated
+                            } catch (e: Exception) {
+                                return@withLock SyncOutcome.RetryLater(
+                                    reason = e.message ?: "No se pudo subir la fotografía a S3.",
+                                    cause = e,
+                                )
+                            }
                         }
                         payloadElement = attachS3Key(payloadElement, mutation.entityType, s3Key)
                         queue.updatePayloadJson(

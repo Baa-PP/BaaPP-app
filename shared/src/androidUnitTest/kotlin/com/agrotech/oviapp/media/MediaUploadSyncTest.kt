@@ -416,6 +416,78 @@ class MediaUploadSyncTest {
         )
     }
 
+    @Test
+    fun metadataOnlyEditAfterPendingPhotoReusesUploadedKeyWithoutDuplicateUpload() = runTest {
+        val m1 = queue.writeAndEnqueue(
+            entityType = SyncEntityType.ANIMAL,
+            operation = SyncOperation.CREATE,
+            payloadJson = """{"id":"a-meta","photoS3Key":null}""",
+            localPhotoPath = "/app/files/pending_animal_photos/photo_1.jpg",
+            accountId = "dueno",
+        ) {
+            insertAnimal("a-meta", "A-004", "2026-11-22T15:30:05.000Z")
+        }
+        val m2 = queue.writeAndEnqueue(
+            entityType = SyncEntityType.ANIMAL,
+            operation = SyncOperation.UPDATE,
+            payloadJson = """{"animalId":"a-meta","photoS3Key":null}""",
+            localPhotoPath = "/app/files/pending_animal_photos/photo_1.jpg",
+            accountId = "dueno",
+        ) {}
+
+        var presignCalls = 0
+        var lastBatch: SyncBatchRequest? = null
+        val client = HttpClient(MockEngine { request ->
+            when {
+                request.url.encodedPath.endsWith("/api/v1/media/presigned-upload") -> {
+                    presignCalls += 1
+                    respond(
+                        content = """{"uploadUrl":"https://s3.us-east-2.amazonaws.com/bucket/r1/animals/p1.jpg","s3Key":"r1/animals/p1.jpg","expiresInSeconds":300}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                request.url.host.contains("amazonaws.com") -> respond(content = "", status = HttpStatusCode.OK)
+                request.url.encodedPath.endsWith("/api/v1/sync/batch") -> {
+                    lastBatch = json.decodeFromString<SyncBatchRequest>((request.body as TextContent).text)
+                    respond(
+                        content = """
+                            {
+                              "results": [
+                                {"mutation_id":"${m1.mutationId}","status":"APPLIED"},
+                                {"mutation_id":"${m2.mutationId}","status":"APPLIED"}
+                              ]
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                else -> error("Unexpected request: ${request.url}")
+            }
+        })
+
+        val engine = OfflineSyncEngine(
+            queue = queue,
+            api = KtorSyncBatchApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            pendingProvider = { queue.pendingForAccount("dueno") },
+            mediaUploadApi = KtorMediaUploadApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            readPhotoBytes = { byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x00) },
+        )
+
+        val outcome = engine.syncPending()
+        assertEquals(SyncOutcome.Success(syncedCount = 2, failedCount = 0), outcome)
+        assertEquals(1, presignCalls, "No debe subir la misma foto dos veces en la misma corrida")
+        assertEquals(
+            "r1/animals/p1.jpg",
+            lastBatch!!.mutations[1].payload.jsonObject["photoS3Key"]?.jsonPrimitive?.contentOrNull,
+        )
+        assertEquals(
+            "r1/animals/p1.jpg",
+            database.oviAppDatabaseQueries.selectAnimalById("a-meta").executeAsOne().photo_s3_key,
+        )
+    }
+
     private fun insertAnimal(id: String, folio: String, updatedAt: String) {
         database.oviAppDatabaseQueries.insertAnimal(
             id = id,
