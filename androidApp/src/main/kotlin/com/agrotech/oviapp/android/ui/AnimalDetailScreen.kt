@@ -223,9 +223,7 @@ fun AnimalDetailScreen(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (detail == null) {
-                errorMessage = e.message ?: "Error al cargar la ficha genealógica."
-            }
+            errorMessage = e.message ?: "Error al cargar la ficha del ejemplar."
         } finally {
             isLoading = false
         }
@@ -316,6 +314,38 @@ fun AnimalDetailScreen(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
+                        if (errorMessage != null) {
+                            item(key = "refresh_error") {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = Color(FieldPalette.ALERT_CONTAINER)
+                                    ),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = errorMessage!!,
+                                            color = Color(FieldPalette.ALERT),
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                        Button(
+                                            onClick = { retryTrigger++ },
+                                            modifier = Modifier.heightIn(min = 56.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = MaterialTheme.colorScheme.primary
+                                            )
+                                        ) {
+                                            Text("Reintentar")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         item(key = "summary") {
                             AnimalSummaryCard(animal = animal)
                         }

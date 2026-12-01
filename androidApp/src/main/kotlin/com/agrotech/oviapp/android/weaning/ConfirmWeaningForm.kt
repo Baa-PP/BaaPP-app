@@ -81,6 +81,7 @@ fun ConfirmWeaningForm(
             OutlinedTextField(
                 value = weight,
                 onValueChange = { weight = it },
+                enabled = !isSubmitting,
                 label = { Text("Peso al destete (kg)") },
                 isError = rejected?.weightErrors?.any {
                     it == WeightError.INVALID_WEIGHT_KG || it == WeightError.INVALID_WEIGHT_PRECISION
@@ -93,6 +94,7 @@ fun ConfirmWeaningForm(
                 OutlinedTextField(
                     value = scrotal,
                     onValueChange = { scrotal = it },
+                    enabled = !isSubmitting,
                     label = { Text("Circunferencia escrotal (cm, opcional)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -102,6 +104,7 @@ fun ConfirmWeaningForm(
             OutlinedTextField(
                 value = dateText,
                 onValueChange = { dateText = it },
+                enabled = !isSubmitting,
                 label = { Text("Fecha de destete (AAAA-MM-DD)") },
                 isError = invalidDate,
                 singleLine = true,
@@ -116,6 +119,7 @@ fun ConfirmWeaningForm(
                 FilterChip(
                     selected = option == destination,
                     onClick = { destination = option },
+                    enabled = !isSubmitting,
                     label = { Text(option.label()) },
                     modifier = Modifier.heightIn(min = 56.dp),
                 )
@@ -146,14 +150,14 @@ fun ConfirmWeaningForm(
                             )
                             result = confirmResult
                             if (confirmResult !is ConfirmWeaningResult.Confirmed) {
-                                weight = submittedWeight
-                                scrotal = submittedScrotal
+                                if (weight.isEmpty()) weight = submittedWeight
+                                if (scrotal.isEmpty()) scrotal = submittedScrotal
                             }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            weight = submittedWeight
-                            scrotal = submittedScrotal
+                            if (weight.isEmpty()) weight = submittedWeight
+                            if (scrotal.isEmpty()) scrotal = submittedScrotal
                             submitError = e.message ?: "No se pudo confirmar el destete."
                         } finally {
                             isSubmitting = false

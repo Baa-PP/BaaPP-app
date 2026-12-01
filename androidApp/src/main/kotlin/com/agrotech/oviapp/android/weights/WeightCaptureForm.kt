@@ -69,6 +69,7 @@ fun WeightCaptureForm(
                 FilterChip(
                     selected = option == milestone,
                     onClick = { milestone = option },
+                    enabled = !isSubmitting,
                     label = { Text(option.label()) },
                     modifier = Modifier.heightIn(min = 56.dp),
                 )
@@ -78,6 +79,7 @@ fun WeightCaptureForm(
         OutlinedTextField(
             value = weight,
             onValueChange = { weight = it },
+            enabled = !isSubmitting,
             label = { Text("Peso (kg)") },
             isError = errors.any { it == WeightError.INVALID_WEIGHT_KG || it == WeightError.INVALID_WEIGHT_PRECISION },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -90,6 +92,7 @@ fun WeightCaptureForm(
             OutlinedTextField(
                 value = scrotal,
                 onValueChange = { scrotal = it },
+                enabled = !isSubmitting,
                 label = { Text("Circunferencia escrotal (cm, opcional)") },
                 isError = errors.any { it == WeightError.INVALID_SCROTAL_CIRCUMFERENCE || it == WeightError.INVALID_SCROTAL_PRECISION },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -101,6 +104,7 @@ fun WeightCaptureForm(
         OutlinedTextField(
             value = dateText,
             onValueChange = { dateText = it },
+            enabled = !isSubmitting,
             label = { Text("Fecha (AAAA-MM-DD)") },
             isError = invalidDate || WeightError.WEIGHT_DATE_BEFORE_BIRTH in errors,
             singleLine = true,
@@ -131,14 +135,14 @@ fun WeightCaptureForm(
                             )
                             result = saveResult
                             if (saveResult !is RecordWeightResult.Recorded) {
-                                weight = submittedWeight
-                                scrotal = submittedScrotal
+                                if (weight.isEmpty()) weight = submittedWeight
+                                if (scrotal.isEmpty()) scrotal = submittedScrotal
                             }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            weight = submittedWeight
-                            scrotal = submittedScrotal
+                            if (weight.isEmpty()) weight = submittedWeight
+                            if (scrotal.isEmpty()) scrotal = submittedScrotal
                             submitError = e.message ?: "No se pudo guardar el pesaje."
                         } finally {
                             isSubmitting = false

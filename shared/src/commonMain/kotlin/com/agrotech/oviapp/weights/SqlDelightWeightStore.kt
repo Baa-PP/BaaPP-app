@@ -53,18 +53,28 @@ class SqlDelightWeightStore(
         }
 
     /** El pesaje y su evento WEIGHT_MEASUREMENT se guardan en la misma transacción (APP-20). */
-    override fun insert(animal: AnimalForWeighing, id: String, weight: ValidWeight, nowIso: String) {
+    override fun insert(
+        animal: AnimalForWeighing,
+        id: String,
+        weight: ValidWeight,
+        nowIso: String,
+        accountId: String?,
+        verifySessionBeforeWrite: () -> Unit,
+    ) {
         val weightKg = weight.weightHundredths / 100.0
         val scrotalCm = weight.scrotalHundredths?.let { it / 100.0 }
-        val payload = WeightSyncPayload(
-            id = id,
-            animalId = animal.id,
-            milestone = weight.milestone,
-            weightKg = weightKg,
-            scrotalCircumferenceCm = scrotalCm,
-            date = weight.date.toString(),
+        val payloadJson = json.encodeToString(
+            WeightSyncPayload(
+                id = id,
+                animalId = animal.id,
+                milestone = weight.milestone,
+                weightKg = weightKg,
+                scrotalCircumferenceCm = scrotalCm,
+                date = weight.date.toString(),
+            ),
         )
-        queue.writeAndEnqueue(SyncEntityType.WEIGHT_MEASUREMENT, SyncOperation.CREATE, json.encodeToString(payload)) {
+        val writeBlock: () -> Unit = {
+            verifySessionBeforeWrite()
             queries.insertWeightMeasurement(
                 id,
                 animal.ranchId,
@@ -76,6 +86,22 @@ class SqlDelightWeightStore(
                 weight.notes,
                 nowIso,
                 nowIso,
+            )
+        }
+        if (accountId != null) {
+            queue.writeAndEnqueue(
+                entityType = SyncEntityType.WEIGHT_MEASUREMENT,
+                operation = SyncOperation.CREATE,
+                payloadJson = payloadJson,
+                accountId = accountId,
+                write = writeBlock,
+            )
+        } else {
+            queue.writeAndEnqueue(
+                entityType = SyncEntityType.WEIGHT_MEASUREMENT,
+                operation = SyncOperation.CREATE,
+                payloadJson = payloadJson,
+                write = writeBlock,
             )
         }
     }

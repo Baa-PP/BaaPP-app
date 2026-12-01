@@ -75,12 +75,14 @@ fun DisposeAnimalForm(
             FilterChip(
                 selected = kind == DisposalKind.DEATH,
                 onClick = { kind = DisposalKind.DEATH },
+                enabled = !isSubmitting,
                 label = { Text("Muerte") },
                 modifier = Modifier.heightIn(min = 56.dp),
             )
             FilterChip(
                 selected = kind == DisposalKind.SALE,
                 onClick = { kind = DisposalKind.SALE },
+                enabled = !isSubmitting,
                 label = { Text("Venta") },
                 modifier = Modifier.heightIn(min = 56.dp),
             )
@@ -90,6 +92,7 @@ fun DisposeAnimalForm(
             OutlinedTextField(
                 value = dateText,
                 onValueChange = { dateText = it },
+                enabled = !isSubmitting,
                 label = { Text("Fecha de muerte (AAAA-MM-DD)") },
                 isError = invalidDate || DisposalError.INVALID_MORTALITY_DATE in errors,
                 singleLine = true,
@@ -98,6 +101,7 @@ fun DisposeAnimalForm(
             OutlinedTextField(
                 value = cause,
                 onValueChange = { cause = it },
+                enabled = !isSubmitting,
                 label = { Text("Causa de muerte") },
                 isError = DisposalError.MORTALITY_INFO_REQUIRED in errors,
                 modifier = Modifier.fillMaxWidth(),
@@ -108,6 +112,7 @@ fun DisposeAnimalForm(
                     FilterChip(
                         selected = option == stage,
                         onClick = { stage = option },
+                        enabled = !isSubmitting,
                         label = { Text(option.uiLabel()) },
                         modifier = Modifier.heightIn(min = 56.dp),
                     )
@@ -146,13 +151,13 @@ fun DisposeAnimalForm(
                                 try {
                                     val deathResult = onDeath(MortalityInput(date, submittedCause, stage))
                                     result = deathResult
-                                    if (deathResult != DisposalResult.Done) {
+                                    if (deathResult != DisposalResult.Done && cause.isEmpty()) {
                                         cause = submittedCause
                                     }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
-                                    cause = submittedCause
+                                    if (cause.isEmpty()) cause = submittedCause
                                     submitError = e.message ?: "No se pudo registrar la muerte."
                                 } finally {
                                     isSubmitting = false

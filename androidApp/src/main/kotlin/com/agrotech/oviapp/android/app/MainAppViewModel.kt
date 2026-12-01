@@ -366,7 +366,9 @@ class MainAppViewModel(
         deniedRanchMessage = "El ejemplar está fuera del rancho autorizado.",
         notFoundFallback = RecordWeightResult.AnimalNotFound,
         isSuccess = { it is RecordWeightResult.Recorded },
-        write = { deps -> deps.recordWeight.record(animalId, input) },
+        write = { deps, accountId, verifySession ->
+            deps.recordWeight.record(animalId, input, accountId = accountId, verifySessionBeforeWrite = verifySession)
+        },
     )
 
     suspend fun loadPendingWeanings(ranchId: String): WeaningList {
@@ -400,28 +402,30 @@ class MainAppViewModel(
         deniedRanchMessage = "El ejemplar está fuera del rancho autorizado.",
         notFoundFallback = ConfirmWeaningResult.AnimalNotFound,
         isSuccess = { it is ConfirmWeaningResult.Confirmed },
-        write = { deps -> deps.confirmWeaning.confirm(animalId, input) },
+        write = { deps, accountId, verifySession ->
+            deps.confirmWeaning.confirm(animalId, input, accountId = accountId, verifySessionBeforeWrite = verifySession)
+        },
     )
 
     suspend fun recordDeath(
         animalId: String,
         ranchId: String,
         input: MortalityInput,
-    ): DisposalResult = executeDisposal(animalId, ranchId) {
-        it.recordDeath(animalId, input)
+    ): DisposalResult = executeDisposal(animalId, ranchId) { useCase, accountId, verifySession ->
+        useCase.recordDeath(animalId, input, accountId = accountId, verifySessionBeforeWrite = verifySession)
     }
 
     suspend fun recordSale(
         animalId: String,
         ranchId: String,
-    ): DisposalResult = executeDisposal(animalId, ranchId) {
-        it.recordSale(animalId)
+    ): DisposalResult = executeDisposal(animalId, ranchId) { useCase, accountId, verifySession ->
+        useCase.recordSale(animalId, accountId = accountId, verifySessionBeforeWrite = verifySession)
     }
 
     private suspend fun executeDisposal(
         animalId: String,
         ranchId: String,
-        action: (DisposeAnimalUseCase) -> DisposalResult,
+        action: (DisposeAnimalUseCase, String, () -> Unit) -> DisposalResult,
     ): DisposalResult = executeAuthorizedAnimalWrite(
         animalId = animalId,
         ranchId = ranchId,
@@ -431,8 +435,10 @@ class MainAppViewModel(
         deniedRanchMessage = "El ejemplar está fuera del rancho autorizado.",
         notFoundFallback = DisposalResult.AnimalNotFound,
         isSuccess = { it == DisposalResult.Done },
-        write = { deps -> action(deps.disposeAnimal) },
+        write = { deps, accountId, verifySession -> action(deps.disposeAnimal, accountId, verifySession) },
     )
+
+    private class SessionChangedDuringSaveException : Exception("La sesión cambió durante el guardado.")
 
     private suspend fun <T> executeAuthorizedAnimalWrite(
         animalId: String,
@@ -443,7 +449,7 @@ class MainAppViewModel(
         deniedRanchMessage: String,
         notFoundFallback: T,
         isSuccess: (T) -> Boolean,
-        write: (AppDependencies) -> T,
+        write: (AppDependencies, String, () -> Unit) -> T,
     ): T {
         val ready = state as? InitialState.Ready ?: return notFoundFallback
         val guard = SessionAuthorizationGuard.authorizeWrite(
@@ -462,13 +468,22 @@ class MainAppViewModel(
             }
             return notFoundFallback
         }
+        val verifySession: () -> Unit = {
+            val live = appContainer.sessionStorage().getSession()
+            if (SessionAuthorizationGuard.normalizeAccountId(live?.username) != guard.accountId ||
+                live?.sessionId != guard.sessionId
+            ) {
+                throw SessionChangedDuringSaveException()
+            }
+        }
         return withContext(NonCancellable) {
             val res = withContext(Dispatchers.IO) {
+                verifySession()
                 val row = appContainer.database().oviAppDatabaseQueries
                     .selectAnimalById(animalId)
                     .executeAsOneOrNull()
                 if (row?.ranch_id != ranchId) return@withContext notFoundFallback
-                write(ready.dependencies)
+                write(ready.dependencies, guard.accountId, verifySession)
             }
             if (isSuccess(res)) {
                 refreshPendingSyncCount()
