@@ -161,8 +161,21 @@ class PendingSyncQueue(
         }
     }
 
-    fun updatePayloadJson(mutationId: String, payloadJson: String) {
-        queries.updateSyncEventPayload(payloadJson = payloadJson, mutationId = mutationId)
+    fun updatePayloadJson(
+        mutationId: String,
+        payloadJson: String,
+        expectedLocalPhotoPath: String?,
+    ) {
+        database.transaction {
+            queries.updateSyncEventPayload(
+                payloadJson = payloadJson,
+                mutationId = mutationId,
+                expectedLocalPhotoPath = expectedLocalPhotoPath,
+            )
+            check(changedRows() > 0L) {
+                "La fotografía local cambió antes de guardar el s3Key para $mutationId"
+            }
+        }
     }
 
     fun markSyncedAndPersistAnimalPhotos(

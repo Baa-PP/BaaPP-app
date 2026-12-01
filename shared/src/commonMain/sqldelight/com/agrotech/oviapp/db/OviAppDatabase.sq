@@ -183,11 +183,14 @@ WHERE mutation_id = :mutationId;
 updateSyncEventPayload:
 UPDATE pending_sync_events
 SET payload_json = :payloadJson
-WHERE mutation_id = :mutationId AND sync_status = 'PENDING';
+WHERE mutation_id = :mutationId
+  AND sync_status = 'PENDING'
+  AND local_photo_path IS :expectedLocalPhotoPath;
 
 selectPendingAnimalSyncEventsByAnimalId:
 SELECT mutation_id, payload_json, local_photo_path FROM pending_sync_events
 WHERE sync_status = 'PENDING'
+  AND account_id = :accountId
   AND entity_type = 'ANIMAL'
   AND (
     payload_json LIKE ('%"id":"' || :animalId || '"%') ESCAPE '\' OR

@@ -262,7 +262,10 @@ class SqlDelightAnimalCommandRepository(
                                 photoSequence = createdMutation.sequence,
                                 id = animalId,
                             )
-                            queries.selectPendingAnimalSyncEventsByAnimalId(animalId).executeAsList()
+                            queries.selectPendingAnimalSyncEventsByAnimalId(
+                                accountId = capturedAccountId,
+                                animalId = animalId,
+                            ).executeAsList()
                                 .filter {
                                     it.mutation_id != createdMutation.mutationId &&
                                         it.local_photo_path != resolvedLocalPhotoPath

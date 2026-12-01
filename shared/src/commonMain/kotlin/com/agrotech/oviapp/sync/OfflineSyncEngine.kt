@@ -157,6 +157,7 @@ class OfflineSyncEngine internal constructor(
                             queue.updatePayloadJson(
                                 mutationId = mutation.mutationId,
                                 payloadJson = json.encodeToString(JsonElement.serializer(), payloadElement),
+                                expectedLocalPhotoPath = photoPath,
                             )
                         } catch (e: CancellationException) {
                             throw e
