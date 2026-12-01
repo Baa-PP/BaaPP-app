@@ -77,6 +77,11 @@ CREATE TABLE pending_sync_events (
     account_id TEXT
 );
 
+CREATE TABLE sync_watermarks (
+    ranch_id TEXT NOT NULL PRIMARY KEY,
+    last_pulled_updated_at TEXT NOT NULL
+);
+
 -- Performance Indexes
 CREATE INDEX idx_local_animals_ranch_status ON local_animals (ranch_id, status);
 CREATE INDEX idx_local_animals_ranch_sex_stage ON local_animals (ranch_id, sex, life_stage);
@@ -118,6 +123,18 @@ selectPendingSyncEventsByAccount:
 SELECT * FROM pending_sync_events
 WHERE sync_status = 'PENDING' AND account_id = :accountId
 ORDER BY sequence ASC;
+
+selectPendingSyncEventsPayloads:
+SELECT entity_type, payload_json FROM pending_sync_events
+WHERE sync_status = 'PENDING';
+
+selectSyncWatermark:
+SELECT last_pulled_updated_at FROM sync_watermarks
+WHERE ranch_id = :ranchId;
+
+upsertSyncWatermark:
+INSERT OR REPLACE INTO sync_watermarks (ranch_id, last_pulled_updated_at)
+VALUES (:ranchId, :lastPulledUpdatedAt);
 
 countPendingSyncEvents:
 SELECT COUNT(*) FROM pending_sync_events
@@ -178,6 +195,30 @@ WHERE id = :id
 updateAnimalPhotoSequence:
 UPDATE local_animals
 SET photo_sequence = :photoSequence
+WHERE id = :id;
+
+updateAnimalFromServerSummary:
+UPDATE local_animals
+SET ranch_id = :ranchId,
+    folio_interno = :folioInterno,
+    siniiga_chip = :siniigaChip,
+    registro_uno = :registroUno,
+    breed = :breed,
+    color = :color,
+    sex = :sex,
+    birth_date = :birthDate,
+    weaning_date = :weaningDate,
+    sire_id = :sireId,
+    dam_id = :damId,
+    entry_reason = :entryReason,
+    criador_name = :criadorName,
+    photo_s3_key = :photoS3Key,
+    mortality_date = :mortalityDate,
+    mortality_cause = :mortalityCause,
+    life_stage = :lifeStage,
+    reproductive_status = :reproductiveStatus,
+    status = :status,
+    updated_at = :updatedAt
 WHERE id = :id;
 
 -- Queries: local_animals (paginated & indexed)

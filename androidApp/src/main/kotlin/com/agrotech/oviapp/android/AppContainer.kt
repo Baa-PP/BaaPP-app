@@ -26,9 +26,12 @@ import com.agrotech.oviapp.photos.LocalPhotoFileOps
 import com.agrotech.oviapp.photos.LocalPhotoRetentionManager
 import com.agrotech.oviapp.photos.PhotoCompressionConfig
 import com.agrotech.oviapp.summary.RanchSummaryUseCase
+import com.agrotech.oviapp.sync.IncrementalPullEngine
 import com.agrotech.oviapp.sync.KtorSyncBatchApi
+import com.agrotech.oviapp.sync.KtorSyncPullApi
 import com.agrotech.oviapp.sync.OfflineSyncEngine
 import com.agrotech.oviapp.sync.PendingSyncQueue
+import com.agrotech.oviapp.sync.PullOutcome
 import com.agrotech.oviapp.sync.SyncBatchAuth
 import com.agrotech.oviapp.sync.SyncOutcome
 import io.ktor.client.HttpClient
@@ -195,7 +198,14 @@ class AppContainer internal constructor(
             )
             val filesDir = filesDirProvider()
             val retentionManager = LocalPhotoRetentionManager(db)
-            OfflineSyncEngine(
+            val isStillSameSession: () -> Boolean = {
+                val session = storage.getSession()
+                !session?.accessToken.isNullOrBlank() &&
+                    session?.sessionId == snapshotSessionId &&
+                    session.ranchId == snapshotRanchId &&
+                    SessionAuthorizationGuard.normalizeAccountId(session.username) == snapshotAccount
+            }
+            val pushOutcome = OfflineSyncEngine(
                 queue = queue,
                 api = api,
                 pendingProvider = { queue.pendingForAccount(snapshotAccount) },
@@ -221,15 +231,33 @@ class AppContainer internal constructor(
                         }
                     }
                 },
-            ).syncPending(
-                isAuthenticated = {
-                    val session = storage.getSession()
-                    !session?.accessToken.isNullOrBlank() &&
-                        session?.sessionId == snapshotSessionId &&
-                        session.ranchId == snapshotRanchId &&
-                        SessionAuthorizationGuard.normalizeAccountId(session.username) == snapshotAccount
-                },
-            )
+            ).syncPending(isAuthenticated = isStillSameSession)
+
+            // Después de enviar mutaciones pendientes sin errores, traemos cambios del servidor (APP-23).
+            if (pushOutcome is SyncOutcome.NothingToSync ||
+                (pushOutcome is SyncOutcome.Success && pushOutcome.failedCount == 0)
+            ) {
+                val pullApi = KtorSyncPullApi.withAuth(
+                    httpClient = client,
+                    baseUrl = baseUrl,
+                    auth = authProvider,
+                )
+                val pullOutcome = IncrementalPullEngine(
+                    database = db,
+                    api = pullApi,
+                ).pullIncremental(
+                    ranchId = snapshotRanchId,
+                    isAuthenticated = isStillSameSession,
+                )
+                if (pullOutcome is PullOutcome.NotAuthenticated) {
+                    return@withContext SyncOutcome.NotAuthenticated
+                }
+                if (pullOutcome is PullOutcome.RetryLater) {
+                    return@withContext SyncOutcome.RetryLater(pullOutcome.reason, pullOutcome.cause)
+                }
+            }
+
+            pushOutcome
         }
     }
 
