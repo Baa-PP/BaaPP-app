@@ -1,5 +1,6 @@
 package com.agrotech.oviapp.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -16,9 +18,14 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +46,7 @@ import com.agrotech.oviapp.android.BirthSaveUiState
 import com.agrotech.oviapp.android.InitialState
 import com.agrotech.oviapp.android.MainAppViewModel
 import com.agrotech.oviapp.android.performLogout
+import com.agrotech.oviapp.android.weaning.PendingWeaningsScreen
 import com.agrotech.oviapp.animals.domain.model.AnimalFormState
 import com.agrotech.oviapp.animals.domain.repository.AnimalCommandRepository
 import com.agrotech.oviapp.animals.domain.repository.AnimalInventoryRepository
@@ -46,10 +54,19 @@ import com.agrotech.oviapp.auth.domain.AuthRepository
 import com.agrotech.oviapp.auth.domain.AuthSession
 import com.agrotech.oviapp.births.domain.model.BirthEventDraft
 import com.agrotech.oviapp.births.domain.repository.BirthEventRepository
+import com.agrotech.oviapp.disposal.DisposalResult
+import com.agrotech.oviapp.disposal.MortalityInput
 import com.agrotech.oviapp.domain.model.LifeStage
 import com.agrotech.oviapp.domain.model.ReproductiveStatus
 import com.agrotech.oviapp.notifications.WeaningAlert
 import com.agrotech.oviapp.summary.RanchSummaryUseCase
+import com.agrotech.oviapp.weaning.ConfirmWeaningInput
+import com.agrotech.oviapp.weaning.ConfirmWeaningResult
+import com.agrotech.oviapp.weaning.ExistingWeaningWeight
+import com.agrotech.oviapp.weaning.WeaningList
+import com.agrotech.oviapp.weights.RecordWeightResult
+import com.agrotech.oviapp.weights.WeightHistory
+import com.agrotech.oviapp.weights.WeightInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -98,6 +115,13 @@ internal fun MainApp(viewModel: MainAppViewModel) {
                 onSyncFeedbackShown = { viewModel.clearSyncFeedback() },
                 onSyncNowClick = { viewModel.syncNow() },
                 onClaimUnownedPendingClick = { viewModel.claimUnownedPendingMutations() },
+                loadWeightHistory = { animalId, ranchId -> viewModel.loadWeightHistory(animalId, ranchId) },
+                onRecordWeight = { animalId, ranchId, input -> viewModel.recordWeight(animalId, ranchId, input) },
+                loadPendingWeanings = { ranchId -> viewModel.loadPendingWeanings(ranchId) },
+                loadExistingWeaningWeight = { animalId, ranchId -> viewModel.loadExistingWeaningWeight(animalId, ranchId) },
+                onConfirmWeaning = { animalId, ranchId, input -> viewModel.confirmWeaning(animalId, ranchId, input) },
+                onRecordDeath = { animalId, ranchId, input -> viewModel.recordDeath(animalId, ranchId, input) },
+                onRecordSale = { animalId, ranchId -> viewModel.recordSale(animalId, ranchId) },
                 isLoggingOut = viewModel.isLoggingOut,
                 onLogoutClick = { viewModel.logout() }
             )
@@ -141,7 +165,7 @@ internal fun MainApp(viewModel: MainAppViewModel) {
                             enabled = !isBusy,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp),
+                                .heightIn(min = 56.dp),
                             shape = RoundedCornerShape(8.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -156,7 +180,7 @@ internal fun MainApp(viewModel: MainAppViewModel) {
                             enabled = !isBusy,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp),
+                                .heightIn(min = 56.dp),
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text("Restablecer Sesión", color = MaterialTheme.colorScheme.error)
@@ -175,6 +199,7 @@ private sealed interface AppScreen {
     data class AnimalForm(val animalId: String? = null) : AppScreen
     data object BirthEvent : AppScreen
     data object SavedBirthEvents : AppScreen
+    data object PendingWeanings : AppScreen
 }
 
 private val AppScreenSaver = listSaver<AppScreen, String>(
@@ -186,6 +211,7 @@ private val AppScreenSaver = listSaver<AppScreen, String>(
             is AppScreen.AnimalForm -> listOf("AnimalForm", screen.animalId ?: "")
             is AppScreen.BirthEvent -> listOf("BirthEvent")
             is AppScreen.SavedBirthEvents -> listOf("SavedBirthEvents")
+            is AppScreen.PendingWeanings -> listOf("PendingWeanings")
         }
     },
     restore = { saved ->
@@ -198,6 +224,7 @@ private val AppScreenSaver = listSaver<AppScreen, String>(
             "AnimalForm" -> AppScreen.AnimalForm(saved.getOrNull(1)?.takeIf { it.isNotEmpty() })
             "BirthEvent" -> AppScreen.BirthEvent
             "SavedBirthEvents" -> AppScreen.SavedBirthEvents
+            "PendingWeanings" -> AppScreen.PendingWeanings
             else -> AppScreen.Home
         }
     }
@@ -232,6 +259,13 @@ fun AppNavigation(
     onSyncFeedbackShown: () -> Unit = {},
     onSyncNowClick: () -> Unit = {},
     onClaimUnownedPendingClick: () -> Unit = {},
+    loadWeightHistory: (suspend (animalId: String, ranchId: String) -> WeightHistory?)? = null,
+    onRecordWeight: (suspend (animalId: String, ranchId: String, input: WeightInput) -> RecordWeightResult)? = null,
+    loadPendingWeanings: (suspend (ranchId: String) -> WeaningList)? = null,
+    loadExistingWeaningWeight: (suspend (animalId: String, ranchId: String) -> ExistingWeaningWeight?)? = null,
+    onConfirmWeaning: (suspend (animalId: String, ranchId: String, input: ConfirmWeaningInput) -> ConfirmWeaningResult)? = null,
+    onRecordDeath: (suspend (animalId: String, ranchId: String, input: MortalityInput) -> DisposalResult)? = null,
+    onRecordSale: (suspend (animalId: String, ranchId: String) -> DisposalResult)? = null,
     isLoggingOut: Boolean = false,
     onLogoutClick: (() -> Unit)? = null
 ) {
@@ -242,6 +276,7 @@ fun AppNavigation(
         mutableStateOf(emptyList())
     }
     var returnToDetailId by rememberSaveable { mutableStateOf<String?>(null) }
+    var returnFromDetailToWeanings by rememberSaveable { mutableStateOf(false) }
     var inventoryTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var inventorySearchQuery by rememberSaveable { mutableStateOf("") }
     var inventoryReproductiveStatus by rememberSaveable { mutableStateOf<ReproductiveStatus?>(null) }
@@ -257,6 +292,7 @@ fun AppNavigation(
         if (session == null) {
             detailBackStack = emptyList()
             returnToDetailId = null
+            returnFromDetailToWeanings = false
             inventoryTabIndex = 0
             inventorySearchQuery = ""
             inventoryReproductiveStatus = null
@@ -291,6 +327,7 @@ fun AppNavigation(
                         onBackClick = { currentScreen = AppScreen.Home },
                         onAnimalClick = { animalId ->
                             detailBackStack = emptyList()
+                            returnFromDetailToWeanings = false
                             currentScreen = AppScreen.AnimalDetail(animalId)
                         },
                         onEditAnimalClick = if (capabilities.canEditGeneralRecords) {
@@ -328,6 +365,9 @@ fun AppNavigation(
                                 val previousId = detailBackStack.last()
                                 detailBackStack = detailBackStack.dropLast(1)
                                 currentScreen = AppScreen.AnimalDetail(previousId)
+                            } else if (returnFromDetailToWeanings) {
+                                returnFromDetailToWeanings = false
+                                currentScreen = AppScreen.PendingWeanings
                             } else {
                                 currentScreen = AppScreen.Inventory
                             }
@@ -343,6 +383,32 @@ fun AppNavigation(
                                 returnToDetailId = animalId
                                 currentScreen = AppScreen.AnimalForm(animalId = animalId)
                             }
+                        } else {
+                            null
+                        },
+                        loadWeightHistory = loadWeightHistory?.let { loader ->
+                            { animalId -> loader(animalId, currentRanchId) }
+                        },
+                        onRecordWeight = if (capabilities.canCapture && onRecordWeight != null) {
+                            { input -> onRecordWeight(screen.animalId, currentRanchId, input) }
+                        } else {
+                            null
+                        },
+                        loadExistingWeaningWeight = loadExistingWeaningWeight?.let { loader ->
+                            { animalId -> loader(animalId, currentRanchId) }
+                        },
+                        onConfirmWeaning = if (capabilities.canCapture && onConfirmWeaning != null) {
+                            { input -> onConfirmWeaning(screen.animalId, currentRanchId, input) }
+                        } else {
+                            null
+                        },
+                        onRecordDeath = if (capabilities.canEditGeneralRecords && onRecordDeath != null) {
+                            { input -> onRecordDeath(screen.animalId, currentRanchId, input) }
+                        } else {
+                            null
+                        },
+                        onRecordSale = if (capabilities.canEditGeneralRecords && onRecordSale != null) {
+                            { onRecordSale(screen.animalId, currentRanchId) }
                         } else {
                             null
                         }
@@ -420,6 +486,24 @@ fun AppNavigation(
                     }
                 }
             }
+            is AppScreen.PendingWeanings -> {
+                if (!currentRanchId.isNullOrBlank() && capabilities.canReadInventory) {
+                    PendingWeaningsRoute(
+                        ranchId = currentRanchId,
+                        loadPendingWeanings = loadPendingWeanings,
+                        onBackClick = { currentScreen = AppScreen.Home },
+                        onOpenAnimal = { animalId ->
+                            detailBackStack = emptyList()
+                            returnFromDetailToWeanings = true
+                            currentScreen = AppScreen.AnimalDetail(animalId)
+                        }
+                    )
+                } else {
+                    LaunchedEffect(screen, currentRanchId, capabilities.canReadInventory) {
+                        currentScreen = AppScreen.Home
+                    }
+                }
+            }
             is AppScreen.Home -> {
                 HomeScreen(
                     session = session,
@@ -466,6 +550,11 @@ fun AppNavigation(
                             currentScreen = AppScreen.SavedBirthEvents
                         }
                     },
+                    onOpenPendingWeaningsClick = {
+                        if (!logoutInProgress && !session.ranchId.isNullOrBlank() && capabilities.canReadInventory) {
+                            currentScreen = AppScreen.PendingWeanings
+                        }
+                    },
                     pendingSyncCount = pendingSyncCount,
                     unownedPendingSyncCount = unownedPendingSyncCount,
                     isSyncing = isSyncing,
@@ -498,5 +587,59 @@ fun AppNavigation(
                 }
             }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PendingWeaningsRoute(
+    ranchId: String,
+    loadPendingWeanings: (suspend (ranchId: String) -> WeaningList)?,
+    onBackClick: () -> Unit,
+    onOpenAnimal: (String) -> Unit,
+) {
+    BackHandler(onBack = onBackClick)
+    var list by remember(ranchId) { mutableStateOf<WeaningList?>(null) }
+    LaunchedEffect(ranchId, loadPendingWeanings) {
+        list = loadPendingWeanings?.invoke(ranchId) ?: WeaningList(emptyList(), emptyList())
+    }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Destetes Pendientes (75 días)", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    TextButton(
+                        onClick = onBackClick,
+                        modifier = Modifier.heightIn(min = 56.dp),
+                    ) {
+                        Text("← Volver", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+            )
+        },
+    ) { innerPadding ->
+        val loaded = list
+        if (loaded == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+        } else {
+            PendingWeaningsScreen(
+                list = loaded,
+                onOpenAnimal = onOpenAnimal,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            )
+        }
     }
 }

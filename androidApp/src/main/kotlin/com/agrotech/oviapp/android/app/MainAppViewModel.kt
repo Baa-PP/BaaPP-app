@@ -21,12 +21,27 @@ import com.agrotech.oviapp.animals.domain.repository.AnimalInventoryRepository
 import com.agrotech.oviapp.auth.domain.AuthRepository
 import com.agrotech.oviapp.auth.domain.AuthSession
 import com.agrotech.oviapp.auth.domain.SessionAuthorizationGuard
+import com.agrotech.oviapp.auth.domain.SessionAuthorizationResult
+import com.agrotech.oviapp.auth.domain.SessionWriteAction
 import com.agrotech.oviapp.births.domain.model.BirthEventDraft
 import com.agrotech.oviapp.births.domain.model.BirthSaveResult
 import com.agrotech.oviapp.births.domain.repository.BirthEventRepository
+import com.agrotech.oviapp.disposal.DisposalResult
+import com.agrotech.oviapp.disposal.DisposeAnimalUseCase
+import com.agrotech.oviapp.disposal.MortalityInput
 import com.agrotech.oviapp.notifications.WeaningAlert
 import com.agrotech.oviapp.summary.RanchSummaryUseCase
 import com.agrotech.oviapp.sync.SyncOutcome
+import com.agrotech.oviapp.weaning.ConfirmWeaningInput
+import com.agrotech.oviapp.weaning.ConfirmWeaningResult
+import com.agrotech.oviapp.weaning.ConfirmWeaningUseCase
+import com.agrotech.oviapp.weaning.ExistingWeaningWeight
+import com.agrotech.oviapp.weaning.PendingWeaningsUseCase
+import com.agrotech.oviapp.weaning.WeaningList
+import com.agrotech.oviapp.weights.RecordWeightResult
+import com.agrotech.oviapp.weights.RecordWeightUseCase
+import com.agrotech.oviapp.weights.WeightHistory
+import com.agrotech.oviapp.weights.WeightInput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -327,6 +342,158 @@ class MainAppViewModel(
         birthSaveState = BirthSaveUiState.Idle
     }
 
+    suspend fun loadWeightHistory(animalId: String, ranchId: String): WeightHistory? {
+        val ready = state as? InitialState.Ready ?: return null
+        return withContext(Dispatchers.IO) {
+            val row = appContainer.database().oviAppDatabaseQueries
+                .selectAnimalById(animalId)
+                .executeAsOneOrNull()
+            if (row?.ranch_id != ranchId) return@withContext null
+            ready.dependencies.recordWeight.history(animalId)
+        }
+    }
+
+    suspend fun recordWeight(
+        animalId: String,
+        ranchId: String,
+        input: WeightInput,
+    ): RecordWeightResult {
+        val ready = state as? InitialState.Ready ?: return RecordWeightResult.AnimalNotFound
+        val guard = SessionAuthorizationGuard.authorizeWrite(
+            sessionStorage = appContainer.sessionStorage(),
+            targetRanchId = ranchId,
+            action = SessionWriteAction.CAPTURE,
+            missingSessionMessage = "No hay una cuenta activa para registrar pesajes.",
+            deniedPermissionMessage = "No tienes permiso para registrar pesajes.",
+            deniedRanchMessage = "El ejemplar está fuera del rancho autorizado.",
+        )
+        if (guard !is SessionAuthorizationResult.Authorized) {
+            syncFeedback = when (guard) {
+                is SessionAuthorizationResult.DeniedPermission -> guard.message
+                is SessionAuthorizationResult.DeniedRanchScope -> guard.message
+                is SessionAuthorizationResult.Authorized -> null
+            }
+            return RecordWeightResult.AnimalNotFound
+        }
+        val res = withContext(Dispatchers.IO) {
+            val row = appContainer.database().oviAppDatabaseQueries
+                .selectAnimalById(animalId)
+                .executeAsOneOrNull()
+            if (row?.ranch_id != ranchId) return@withContext RecordWeightResult.AnimalNotFound
+            ready.dependencies.recordWeight.record(animalId, input)
+        }
+        if (res is RecordWeightResult.Recorded) {
+            refreshPendingSyncCount()
+            OfflineSyncWorker.enqueueOnReconnect(getApplication())
+        }
+        return res
+    }
+
+    suspend fun loadPendingWeanings(ranchId: String): WeaningList {
+        val ready = state as? InitialState.Ready ?: return WeaningList(emptyList(), emptyList())
+        return withContext(Dispatchers.IO) {
+            ready.dependencies.pendingWeanings.list(ranchId)
+        }
+    }
+
+    suspend fun loadExistingWeaningWeight(animalId: String, ranchId: String): ExistingWeaningWeight? {
+        val ready = state as? InitialState.Ready ?: return null
+        return withContext(Dispatchers.IO) {
+            val row = appContainer.database().oviAppDatabaseQueries
+                .selectAnimalById(animalId)
+                .executeAsOneOrNull()
+            if (row?.ranch_id != ranchId) return@withContext null
+            ready.dependencies.confirmWeaning.existingWeaningWeight(animalId)
+        }
+    }
+
+    suspend fun confirmWeaning(
+        animalId: String,
+        ranchId: String,
+        input: ConfirmWeaningInput,
+    ): ConfirmWeaningResult {
+        val ready = state as? InitialState.Ready ?: return ConfirmWeaningResult.AnimalNotFound
+        val guard = SessionAuthorizationGuard.authorizeWrite(
+            sessionStorage = appContainer.sessionStorage(),
+            targetRanchId = ranchId,
+            action = SessionWriteAction.CAPTURE,
+            missingSessionMessage = "No hay una cuenta activa para confirmar destetes.",
+            deniedPermissionMessage = "No tienes permiso para confirmar destetes.",
+            deniedRanchMessage = "El ejemplar está fuera del rancho autorizado.",
+        )
+        if (guard !is SessionAuthorizationResult.Authorized) {
+            syncFeedback = when (guard) {
+                is SessionAuthorizationResult.DeniedPermission -> guard.message
+                is SessionAuthorizationResult.DeniedRanchScope -> guard.message
+                is SessionAuthorizationResult.Authorized -> null
+            }
+            return ConfirmWeaningResult.AnimalNotFound
+        }
+        val res = withContext(Dispatchers.IO) {
+            val row = appContainer.database().oviAppDatabaseQueries
+                .selectAnimalById(animalId)
+                .executeAsOneOrNull()
+            if (row?.ranch_id != ranchId) return@withContext ConfirmWeaningResult.AnimalNotFound
+            ready.dependencies.confirmWeaning.confirm(animalId, input)
+        }
+        if (res is ConfirmWeaningResult.Confirmed) {
+            refreshPendingSyncCount()
+            OfflineSyncWorker.enqueueOnReconnect(getApplication())
+        }
+        return res
+    }
+
+    suspend fun recordDeath(
+        animalId: String,
+        ranchId: String,
+        input: MortalityInput,
+    ): DisposalResult = executeDisposal(animalId, ranchId) {
+        it.recordDeath(animalId, input)
+    }
+
+    suspend fun recordSale(
+        animalId: String,
+        ranchId: String,
+    ): DisposalResult = executeDisposal(animalId, ranchId) {
+        it.recordSale(animalId)
+    }
+
+    private suspend fun executeDisposal(
+        animalId: String,
+        ranchId: String,
+        action: (DisposeAnimalUseCase) -> DisposalResult,
+    ): DisposalResult {
+        val ready = state as? InitialState.Ready ?: return DisposalResult.AnimalNotFound
+        val guard = SessionAuthorizationGuard.authorizeWrite(
+            sessionStorage = appContainer.sessionStorage(),
+            targetRanchId = ranchId,
+            action = SessionWriteAction.EDIT_GENERAL,
+            missingSessionMessage = "No hay una cuenta activa para dar de baja ejemplares.",
+            deniedPermissionMessage = "No tienes permiso para dar de baja ejemplares.",
+            deniedRanchMessage = "El ejemplar está fuera del rancho autorizado.",
+        )
+        if (guard !is SessionAuthorizationResult.Authorized) {
+            syncFeedback = when (guard) {
+                is SessionAuthorizationResult.DeniedPermission -> guard.message
+                is SessionAuthorizationResult.DeniedRanchScope -> guard.message
+                is SessionAuthorizationResult.Authorized -> null
+            }
+            return DisposalResult.AnimalNotFound
+        }
+        val res = withContext(Dispatchers.IO) {
+            val row = appContainer.database().oviAppDatabaseQueries
+                .selectAnimalById(animalId)
+                .executeAsOneOrNull()
+            if (row?.ranch_id != ranchId) return@withContext DisposalResult.AnimalNotFound
+            action(ready.dependencies.disposeAnimal)
+        }
+        if (res == DisposalResult.Done) {
+            refreshPendingSyncCount()
+            OfflineSyncWorker.enqueueOnReconnect(getApplication())
+        }
+        return res
+    }
+
     fun retryInitialization() {
         if (isBusy) return
         initialize()
@@ -439,7 +606,11 @@ data class AppDependencies(
     val inventoryRepository: AnimalInventoryRepository,
     val commandRepository: AnimalCommandRepository,
     val birthEventRepository: BirthEventRepository,
-    val ranchSummary: RanchSummaryUseCase
+    val ranchSummary: RanchSummaryUseCase,
+    val recordWeight: RecordWeightUseCase,
+    val pendingWeanings: PendingWeaningsUseCase,
+    val confirmWeaning: ConfirmWeaningUseCase,
+    val disposeAnimal: DisposeAnimalUseCase,
 )
 
 sealed interface InitialState {

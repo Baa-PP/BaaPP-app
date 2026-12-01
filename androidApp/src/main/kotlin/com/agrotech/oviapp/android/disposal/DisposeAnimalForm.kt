@@ -15,10 +15,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import com.agrotech.oviapp.android.ui.uiLabel
 import com.agrotech.oviapp.disposal.DisposalError
 import com.agrotech.oviapp.disposal.DisposalResult
@@ -44,10 +46,11 @@ fun DisposeAnimalForm(
     folioInterno: String,
     sex: Sex,
     currentLifeStage: LifeStage,
-    onDeath: (MortalityInput) -> DisposalResult,
-    onSale: () -> DisposalResult,
+    onDeath: suspend (MortalityInput) -> DisposalResult,
+    onSale: suspend () -> DisposalResult,
     modifier: Modifier = Modifier,
 ) {
+    val scope = rememberCoroutineScope()
     var kind by rememberSaveable(animalId) { mutableStateOf(DisposalKind.DEATH) }
     var dateText by rememberSaveable(animalId) {
         mutableStateOf(Clock.System.todayIn(TimeZone.currentSystemDefault()).toString())
@@ -56,6 +59,7 @@ fun DisposeAnimalForm(
     var stage by rememberSaveable(animalId) { mutableStateOf(currentLifeStage) }
     var invalidDate by rememberSaveable(animalId) { mutableStateOf(false) }
     var result by remember(animalId) { mutableStateOf<DisposalResult?>(null) }
+    var isSubmitting by remember(animalId) { mutableStateOf(false) }
     val errors = (result as? DisposalResult.Rejected)?.errors.orEmpty()
     val done = result == DisposalResult.Done
     // Un macho no puede tener etapa EWE_REPLACEMENT (mismo criterio que el backend).
@@ -111,16 +115,35 @@ fun DisposeAnimalForm(
 
         Button(
             onClick = {
-                result = when (kind) {
-                    DisposalKind.SALE -> onSale()
+                if (isSubmitting) return@Button
+                when (kind) {
+                    DisposalKind.SALE -> {
+                        isSubmitting = true
+                        scope.launch {
+                            try {
+                                result = onSale()
+                            } finally {
+                                isSubmitting = false
+                            }
+                        }
+                    }
                     DisposalKind.DEATH -> {
                         val date = runCatching { LocalDate.parse(dateText.trim()) }.getOrNull()
                         invalidDate = date == null
-                        date?.let { onDeath(MortalityInput(it, cause, stage)) }
+                        if (date != null) {
+                            isSubmitting = true
+                            scope.launch {
+                                try {
+                                    result = onDeath(MortalityInput(date, cause, stage))
+                                } finally {
+                                    isSubmitting = false
+                                }
+                            }
+                        }
                     }
                 }
             },
-            enabled = !done,
+            enabled = !isSubmitting && !done,
             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
         ) { Text(if (kind == DisposalKind.DEATH) "Registrar muerte" else "Registrar venta") }
 

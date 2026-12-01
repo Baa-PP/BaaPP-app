@@ -327,7 +327,11 @@ fun BirthEventScreen(
             TopAppBar(
                 title = { Text("Registro de Parto (≤ 30 días)", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    TextButton(onClick = handleCancelAndCleanup, enabled = !isSaving) {
+                    TextButton(
+                        onClick = handleCancelAndCleanup,
+                        enabled = !isSaving,
+                        modifier = Modifier.heightIn(min = 56.dp)
+                    ) {
                         Text("← Cancelar", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
                     }
                 },
@@ -507,7 +511,9 @@ fun BirthEventScreen(
                                             selectedContainerColor = Color(FieldPalette.SOFT_PASTURE),
                                             selectedLabelColor = Color(FieldPalette.PASTURE)
                                         ),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 56.dp)
                                     )
                                 }
                             }
@@ -639,7 +645,9 @@ fun BirthEventScreen(
                                             selectedContainerColor = Color(femaleIdentity.container),
                                             selectedLabelColor = Color(femaleIdentity.content)
                                         ),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 56.dp)
                                     )
                                     FilterChip(
                                         selected = child.sex == Sex.MALE,
@@ -654,7 +662,9 @@ fun BirthEventScreen(
                                             selectedContainerColor = Color(maleIdentity.container),
                                             selectedLabelColor = Color(maleIdentity.content)
                                         ),
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 56.dp)
                                     )
                                 }
 
@@ -815,7 +825,7 @@ private fun StepperRow(
             OutlinedButton(
                 onClick = onDecrement,
                 enabled = enabled,
-                modifier = Modifier.heightIn(min = 48.dp)
+                modifier = Modifier.heightIn(min = 56.dp)
             ) {
                 Text("-", fontWeight = FontWeight.Bold, fontSize = 18.sp)
             }
@@ -826,7 +836,7 @@ private fun StepperRow(
             OutlinedButton(
                 onClick = onIncrement,
                 enabled = enabled,
-                modifier = Modifier.heightIn(min = 48.dp)
+                modifier = Modifier.heightIn(min = 56.dp)
             ) {
                 Text("+", fontWeight = FontWeight.Bold, fontSize = 18.sp)
             }

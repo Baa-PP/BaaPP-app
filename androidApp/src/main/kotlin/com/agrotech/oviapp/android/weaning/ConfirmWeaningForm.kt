@@ -16,11 +16,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import com.agrotech.oviapp.domain.model.Sex
 import com.agrotech.oviapp.weaning.ConfirmWeaningInput
 import com.agrotech.oviapp.weaning.ConfirmWeaningResult
@@ -46,9 +48,10 @@ fun ConfirmWeaningForm(
     folioInterno: String,
     sex: Sex,
     existing: ExistingWeaningWeight?,
-    onConfirm: (ConfirmWeaningInput) -> ConfirmWeaningResult,
+    onConfirm: suspend (ConfirmWeaningInput) -> ConfirmWeaningResult,
     modifier: Modifier = Modifier,
 ) {
+    val scope = rememberCoroutineScope()
     val destinations = WeaningDestination.optionsFor(sex)
     var destination by rememberSaveable(animalId) { mutableStateOf(WeaningDestination.LAMB_FATTENING) }
     var weight by rememberSaveable(animalId) { mutableStateOf("") }
@@ -58,6 +61,7 @@ fun ConfirmWeaningForm(
     }
     var invalidDate by rememberSaveable(animalId) { mutableStateOf(false) }
     var result by remember(animalId) { mutableStateOf<ConfirmWeaningResult?>(null) }
+    var isSubmitting by remember(animalId) { mutableStateOf(false) }
     val rejected = result as? ConfirmWeaningResult.Rejected
     val showScrotal = WeightRules.scrotalCircumferenceAvailable(sex)
 
@@ -118,20 +122,28 @@ fun ConfirmWeaningForm(
 
         Button(
             onClick = {
+                if (isSubmitting) return@Button
                 val date = existing?.date ?: runCatching { LocalDate.parse(dateText.trim()) }.getOrNull()
                 invalidDate = date == null
                 if (date != null) {
-                    result = onConfirm(
-                        ConfirmWeaningInput(
-                            weaningDate = date,
-                            weaningWeightKg = existing?.weightKg ?: weight,
-                            destination = destination,
-                            scrotalCircumferenceCm = scrotal.takeIf { showScrotal && existing == null },
-                        ),
-                    )
+                    isSubmitting = true
+                    scope.launch {
+                        try {
+                            result = onConfirm(
+                                ConfirmWeaningInput(
+                                    weaningDate = date,
+                                    weaningWeightKg = existing?.weightKg ?: weight,
+                                    destination = destination,
+                                    scrotalCircumferenceCm = scrotal.takeIf { showScrotal && existing == null },
+                                ),
+                            )
+                        } finally {
+                            isSubmitting = false
+                        }
+                    }
                 }
             },
-            enabled = result !is ConfirmWeaningResult.Confirmed,
+            enabled = !isSubmitting && result !is ConfirmWeaningResult.Confirmed,
             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
         ) { Text("Confirmar destete") }
 

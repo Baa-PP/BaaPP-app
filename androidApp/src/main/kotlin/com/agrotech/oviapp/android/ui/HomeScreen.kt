@@ -62,6 +62,7 @@ fun HomeScreen(
     onOpenRegisterAnimalClick: () -> Unit = {},
     onOpenBirthEventClick: () -> Unit = {},
     onOpenSavedBirthsClick: () -> Unit = {},
+    onOpenPendingWeaningsClick: () -> Unit = {},
     loadSummary: (suspend (ranchId: String) -> RanchSummary)? = null,
     pendingSyncCount: Long = 0L,
     unownedPendingSyncCount: Long = 0L,
@@ -428,43 +429,54 @@ fun HomeScreen(
             ModuleCard(
                 title = "Pesajes y Ganancia Diaria (GDP)",
                 subtitle = "Circunferencia escrotal, destetes a 75 días",
-                badge = "APP-15"
+                badge = "APP-15 / APP-18"
             ) {
                 if (!capabilities.canReadInventory && !capabilities.canCapture) {
                     RestrictedBanner("Sin permisos para consultar o capturar pesajes.")
                 } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (capabilities.canReadInventory) {
-                            OutlinedButton(
-                                onClick = { showUpcomingNotice("Historial de pesajes disponible en APP-15") },
-                                enabled = !isLoggingOut,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 56.dp),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Ver Pesajes")
-                            }
+                    if (capabilities.canReadInventory) {
+                        OutlinedButton(
+                            onClick = {
+                                if (session.ranchId.isNullOrBlank()) {
+                                    showUpcomingNotice("No tienes un rancho asignado para consultar pesajes.")
+                                } else {
+                                    onOpenInventoryClick()
+                                }
+                            },
+                            enabled = !isLoggingOut,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                if (capabilities.canCapture) {
+                                    "Capturar / Ver Pesajes (Ficha)"
+                                } else {
+                                    "Ver Pesajes en Ficha"
+                                }
+                            )
                         }
-
-                        if (capabilities.canCapture) {
-                            Button(
-                                onClick = { showUpcomingNotice("Captura de pesaje disponible en APP-15") },
-                                enabled = !isLoggingOut,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 56.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                )
-                            ) {
-                                Text("Capturar Pesaje")
-                            }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                if (session.ranchId.isNullOrBlank()) {
+                                    showUpcomingNotice("No tienes un rancho asignado para ver destetes.")
+                                } else {
+                                    onOpenPendingWeaningsClick()
+                                }
+                            },
+                            enabled = !isLoggingOut,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        ) {
+                            Text("Destetes Pendientes (75 días)")
                         }
                     }
                 }
@@ -512,7 +524,11 @@ fun HomeScreen(
 
 @Composable
 private fun TextButtonAction(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    TextButton(onClick = onClick, enabled = enabled) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.heightIn(min = 56.dp)
+    ) {
         Text(text = text, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
     }
 }

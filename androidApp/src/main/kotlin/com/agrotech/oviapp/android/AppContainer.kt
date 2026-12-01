@@ -19,6 +19,7 @@ import com.agrotech.oviapp.births.data.SqlDelightBirthEventRepository
 import com.agrotech.oviapp.births.domain.repository.BirthEventRepository
 import com.agrotech.oviapp.db.DatabaseDriverFactory
 import com.agrotech.oviapp.db.OviAppDatabase
+import com.agrotech.oviapp.disposal.DisposeAnimalUseCase
 import com.agrotech.oviapp.media.KtorMediaUploadApi
 import com.agrotech.oviapp.notifications.DeviceTokenRequest
 import com.agrotech.oviapp.notifications.KtorDeviceTokenApi
@@ -34,6 +35,11 @@ import com.agrotech.oviapp.sync.PendingSyncQueue
 import com.agrotech.oviapp.sync.PullOutcome
 import com.agrotech.oviapp.sync.SyncBatchAuth
 import com.agrotech.oviapp.sync.SyncOutcome
+import com.agrotech.oviapp.weaning.ConfirmWeaningUseCase
+import com.agrotech.oviapp.weaning.PendingWeaningsUseCase
+import com.agrotech.oviapp.weaning.SqlDelightWeaningStore
+import com.agrotech.oviapp.weights.RecordWeightUseCase
+import com.agrotech.oviapp.weights.SqlDelightWeightStore
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -105,6 +111,18 @@ class AppContainer internal constructor(
     @Volatile
     private var cachedRanchSummary: RanchSummaryUseCase? = null
 
+    @Volatile
+    private var cachedRecordWeight: RecordWeightUseCase? = null
+
+    @Volatile
+    private var cachedPendingWeanings: PendingWeaningsUseCase? = null
+
+    @Volatile
+    private var cachedConfirmWeaning: ConfirmWeaningUseCase? = null
+
+    @Volatile
+    private var cachedDisposeAnimal: DisposeAnimalUseCase? = null
+
     fun sessionStorage(): SessionStorage =
         cachedSessionStorage ?: synchronized(sessionLock) {
             cachedSessionStorage ?: createSessionStorage()
@@ -152,7 +170,35 @@ class AppContainer internal constructor(
             ).also { cachedBirthEventRepository = it }
             val summary = cachedRanchSummary ?: RanchSummaryUseCase(db)
                 .also { cachedRanchSummary = it }
-            AppDependencies(auth, inventory, command, births, summary)
+            val accountQueue = PendingSyncQueue(
+                database = db,
+                currentAccountId = {
+                    SessionAuthorizationGuard.normalizeAccountId(sessionStorage().getSession()?.username)
+                },
+            )
+            val recordWeight = cachedRecordWeight
+                ?: RecordWeightUseCase(SqlDelightWeightStore(db, accountQueue))
+                    .also { cachedRecordWeight = it }
+            val pendingWeanings = cachedPendingWeanings
+                ?: PendingWeaningsUseCase(SqlDelightWeaningStore(db))
+                    .also { cachedPendingWeanings = it }
+            val confirmWeaning = cachedConfirmWeaning
+                ?: ConfirmWeaningUseCase(db, accountQueue)
+                    .also { cachedConfirmWeaning = it }
+            val disposeAnimal = cachedDisposeAnimal
+                ?: DisposeAnimalUseCase(db, accountQueue)
+                    .also { cachedDisposeAnimal = it }
+            AppDependencies(
+                authRepository = auth,
+                inventoryRepository = inventory,
+                commandRepository = command,
+                birthEventRepository = births,
+                ranchSummary = summary,
+                recordWeight = recordWeight,
+                pendingWeanings = pendingWeanings,
+                confirmWeaning = confirmWeaning,
+                disposeAnimal = disposeAnimal,
+            )
         }
     }
 

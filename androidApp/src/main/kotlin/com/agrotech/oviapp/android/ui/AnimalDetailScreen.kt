@@ -56,16 +56,36 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.agrotech.oviapp.android.disposal.DisposeAnimalForm
 import com.agrotech.oviapp.android.photos.PendingPhotoManager
 import com.agrotech.oviapp.android.ui.theme.FieldPalette
 import com.agrotech.oviapp.android.ui.theme.SexIdentity
+import com.agrotech.oviapp.android.weaning.ConfirmWeaningForm
+import com.agrotech.oviapp.android.weaning.ScheduledWeaningLabel
+import com.agrotech.oviapp.android.weights.WeightCaptureForm
 import com.agrotech.oviapp.animals.domain.model.AnimalDetailWithGenealogy
 import com.agrotech.oviapp.animals.domain.model.OffspringSummary
 import com.agrotech.oviapp.animals.domain.repository.AnimalInventoryRepository
+import com.agrotech.oviapp.disposal.DisposalResult
+import com.agrotech.oviapp.disposal.MortalityInput
 import com.agrotech.oviapp.domain.model.Animal
 import com.agrotech.oviapp.domain.model.AnimalAgeCalculator
 import com.agrotech.oviapp.domain.model.AnimalStatus
+import com.agrotech.oviapp.domain.model.LifeStage
 import com.agrotech.oviapp.domain.model.Sex
+import com.agrotech.oviapp.weaning.ConfirmWeaningInput
+import com.agrotech.oviapp.weaning.ConfirmWeaningResult
+import com.agrotech.oviapp.weaning.ExistingWeaningWeight
+import com.agrotech.oviapp.weaning.WeaningSchedule
+import com.agrotech.oviapp.weights.AnimalForWeighing
+import com.agrotech.oviapp.weights.Decimals
+import com.agrotech.oviapp.weights.RecordWeightResult
+import com.agrotech.oviapp.weights.WeightHistory
+import com.agrotech.oviapp.weights.WeightInput
+import com.agrotech.oviapp.weights.WeightMilestone
+import kotlinx.datetime.Clock
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.todayIn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -86,12 +106,20 @@ fun AnimalDetailScreen(
     onNavigateToAnimal: (String) -> Unit,
     ranchId: String? = null,
     onEditAnimalClick: ((String) -> Unit)? = null,
+    loadWeightHistory: (suspend (String) -> WeightHistory?)? = null,
+    onRecordWeight: (suspend (WeightInput) -> RecordWeightResult)? = null,
+    loadExistingWeaningWeight: (suspend (String) -> ExistingWeaningWeight?)? = null,
+    onConfirmWeaning: (suspend (ConfirmWeaningInput) -> ConfirmWeaningResult)? = null,
+    onRecordDeath: (suspend (MortalityInput) -> DisposalResult)? = null,
+    onRecordSale: (suspend () -> DisposalResult)? = null,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBackClick)
     val context = LocalContext.current
 
     var detail by remember(animalId, ranchId) { mutableStateOf<AnimalDetailWithGenealogy?>(null) }
+    var weightHistory by remember(animalId, ranchId) { mutableStateOf<WeightHistory?>(null) }
+    var existingWeaningWeight by remember(animalId, ranchId) { mutableStateOf<ExistingWeaningWeight?>(null) }
     var isLoading by remember(animalId, ranchId) { mutableStateOf(true) }
     var errorMessage by remember(animalId, ranchId) { mutableStateOf<String?>(null) }
     var retryTrigger by remember { mutableIntStateOf(0) }
@@ -176,9 +204,19 @@ fun AnimalDetailScreen(
         isLoading = true
         errorMessage = null
         try {
-            detail = inventoryRepository.getAnimalGenealogy(animalId, ranchId)
-            if (detail == null) {
+            val loaded = inventoryRepository.getAnimalGenealogy(animalId, ranchId)
+            detail = loaded
+            if (loaded == null) {
+                weightHistory = null
+                existingWeaningWeight = null
                 errorMessage = "No se encontró la ficha del ejemplar."
+            } else {
+                weightHistory = loadWeightHistory?.invoke(animalId)
+                existingWeaningWeight = if (loaded.animal.weaningDateIso == null) {
+                    loadExistingWeaningWeight?.invoke(animalId)
+                } else {
+                    null
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -204,14 +242,20 @@ fun AnimalDetailScreen(
                     )
                 },
                 navigationIcon = {
-                    TextButton(onClick = onBackClick) {
+                    TextButton(
+                        onClick = onBackClick,
+                        modifier = Modifier.heightIn(min = 56.dp)
+                    ) {
                         Text("← Volver", color = Color(FieldPalette.ON_PASTURE), fontWeight = FontWeight.SemiBold)
                     }
                 },
                 actions = {
                     val currentAnimal = detail?.animal
                     if (onEditAnimalClick != null && currentAnimal != null) {
-                        TextButton(onClick = { onEditAnimalClick(currentAnimal.id) }) {
+                        TextButton(
+                            onClick = { onEditAnimalClick(currentAnimal.id) },
+                            modifier = Modifier.heightIn(min = 56.dp)
+                        ) {
                             Text("Editar", color = Color(FieldPalette.ON_PASTURE), fontWeight = FontWeight.SemiBold)
                         }
                     }
@@ -270,6 +314,108 @@ fun AnimalDetailScreen(
                     ) {
                         item(key = "summary") {
                             AnimalSummaryCard(animal = animal)
+                        }
+
+                        val parsedBirthDate = runCatching {
+                            kotlinx.datetime.LocalDate.parse(animal.birthDateIso.take(10))
+                        }.getOrNull()
+
+                        if (parsedBirthDate != null &&
+                            animal.status == AnimalStatus.ACTIVE &&
+                            (animal.lifeStage == LifeStage.LAMB_LACTATING || animal.weaningDateIso != null)
+                        ) {
+                            item(key = "weaning_section") {
+                                val today = Clock.System.todayIn(TimeZone.currentSystemDefault())
+                                val weaningDate = animal.weaningDateIso?.take(10)?.let {
+                                    runCatching { kotlinx.datetime.LocalDate.parse(it) }.getOrNull()
+                                }
+                                val weaningInfo = WeaningSchedule.forLamb(
+                                    birthDate = parsedBirthDate,
+                                    weaningDate = weaningDate,
+                                    today = today,
+                                )
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        ScheduledWeaningLabel(info = weaningInfo)
+                                        if (onConfirmWeaning != null &&
+                                            animal.weaningDateIso == null &&
+                                            animal.lifeStage == LifeStage.LAMB_LACTATING
+                                        ) {
+                                            ConfirmWeaningForm(
+                                                animalId = animal.id,
+                                                folioInterno = animal.folioInterno,
+                                                sex = animal.sex,
+                                                existing = existingWeaningWeight,
+                                                onConfirm = { input ->
+                                                    onConfirmWeaning(input).also { res ->
+                                                        if (res is ConfirmWeaningResult.Confirmed) {
+                                                            retryTrigger++
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (weightHistory != null || (onRecordWeight != null && animal.status == AnimalStatus.ACTIVE && parsedBirthDate != null)) {
+                            item(key = "weights_section") {
+                                AnimalWeightsCard(
+                                    animal = animal,
+                                    parsedBirthDate = parsedBirthDate,
+                                    history = weightHistory,
+                                    onRecordWeight = if (animal.status == AnimalStatus.ACTIVE && onRecordWeight != null) {
+                                        { input ->
+                                            onRecordWeight(input).also { res ->
+                                                if (res is RecordWeightResult.Recorded) {
+                                                    retryTrigger++
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
+                        }
+
+                        if (animal.status == AnimalStatus.ACTIVE && onRecordDeath != null && onRecordSale != null) {
+                            item(key = "disposal_section") {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                                ) {
+                                    DisposeAnimalForm(
+                                        animalId = animal.id,
+                                        folioInterno = animal.folioInterno,
+                                        sex = animal.sex,
+                                        currentLifeStage = animal.lifeStage,
+                                        onDeath = { input ->
+                                            onRecordDeath(input).also { res ->
+                                                if (res == DisposalResult.Done) retryTrigger++
+                                            }
+                                        },
+                                        onSale = {
+                                            onRecordSale().also { res ->
+                                                if (res == DisposalResult.Done) retryTrigger++
+                                            }
+                                        },
+                                        modifier = Modifier.padding(16.dp),
+                                    )
+                                }
+                            }
                         }
 
                         item(key = "photo") {
@@ -761,4 +907,68 @@ private fun statusPresentation(status: AnimalStatus, sex: Sex): Triple<String, C
         Color(FieldPalette.WARNING_CONTAINER),
         Color(FieldPalette.WARNING_INK)
     )
+}
+
+@Composable
+private fun AnimalWeightsCard(
+    animal: Animal,
+    parsedBirthDate: kotlinx.datetime.LocalDate?,
+    history: WeightHistory?,
+    onRecordWeight: (suspend (WeightInput) -> RecordWeightResult)?,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Pesajes y Ganancia Diaria (GDP)",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+            )
+            val entries = history?.entries.orEmpty()
+            if (entries.isEmpty()) {
+                Text(
+                    text = "Aún no hay pesajes registrados para este ejemplar.",
+                    style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                )
+            } else {
+                entries.forEach { entry ->
+                    val weightText = Decimals.format(entry.record.weightHundredths, scale = 2)
+                    val scrotalText = entry.record.scrotalHundredths?.let {
+                        " · CE: ${Decimals.format(it, scale = 2)} cm"
+                    }.orEmpty()
+                    val gdpText = entry.dailyGainGrams?.let { " · GDP: $it g/día" }.orEmpty()
+                    Text(
+                        text = "${entry.record.milestone.detailLabel()} (${entry.record.date}): $weightText kg$scrotalText · ${entry.ageDays} d$gdpText",
+                        style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface)
+                    )
+                }
+            }
+            if (onRecordWeight != null && parsedBirthDate != null) {
+                WeightCaptureForm(
+                    animal = AnimalForWeighing(
+                        id = animal.id,
+                        ranchId = animal.ranchId,
+                        sex = animal.sex,
+                        birthDate = parsedBirthDate,
+                        deceased = animal.status == AnimalStatus.DECEASED,
+                    ),
+                    onSave = onRecordWeight,
+                )
+            }
+        }
+    }
+}
+
+private fun WeightMilestone.detailLabel(): String = when (this) {
+    WeightMilestone.BIRTH -> "Nacimiento"
+    WeightMilestone.WEANING -> "Destete"
+    WeightMilestone.DAY_120 -> "120 días"
+    WeightMilestone.DAY_150 -> "150 días"
+    WeightMilestone.EVALUATION -> "Evaluación"
 }
