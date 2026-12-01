@@ -126,23 +126,29 @@ class IncrementalPullEngine internal constructor(
                         continue
                     }
 
-                    val folioOwner = queries.selectAnimalByFolio(item.ranchId, item.folioInterno)
-                        .executeAsOneOrNull()
-                    if (folioOwner != null && folioOwner.id != item.id) {
-                        // Conflicto de arete/folio con otra fila local: omitimos sin abortar el lote
-                        // y detenemos el avance del cursor antes de este registro.
-                        skippedCount += 1
-                        if (minSkippedInstant == null || remoteUpdated < minSkippedInstant!!) {
-                            minSkippedInstant = remoteUpdated
-                        }
-                        continue
-                    }
-
                     val existing = queries.selectAnimalById(item.id).executeAsOneOrNull()
                     if (existing != null) {
+                        if (existing.ranch_id != cleanRanchId) {
+                            skippedCount += 1
+                            if (minSkippedInstant == null || remoteUpdated < minSkippedInstant!!) {
+                                minSkippedInstant = remoteUpdated
+                            }
+                            continue
+                        }
                         val existingUpdated = parseInstantOrNull(existing.updated_at)
                         val serverIsOlder = existingUpdated != null && remoteUpdated < existingUpdated
                         if (!serverIsOlder) {
+                            val folioOwner = queries.selectAnimalByFolio(item.ranchId, item.folioInterno)
+                                .executeAsOneOrNull()
+                            if (folioOwner != null && folioOwner.id != item.id) {
+                                // Conflicto de arete/folio con otra fila local: omitimos sin abortar el lote
+                                // y detenemos el avance del cursor antes de este registro.
+                                skippedCount += 1
+                                if (minSkippedInstant == null || remoteUpdated < minSkippedInstant!!) {
+                                    minSkippedInstant = remoteUpdated
+                                }
+                                continue
+                            }
                             queries.updateAnimalFromServerSummary(
                                 ranchId = item.ranchId,
                                 folioInterno = item.folioInterno,
@@ -169,6 +175,15 @@ class IncrementalPullEngine internal constructor(
                             upserted += 1
                         }
                     } else {
+                        val folioOwner = queries.selectAnimalByFolio(item.ranchId, item.folioInterno)
+                            .executeAsOneOrNull()
+                        if (folioOwner != null && folioOwner.id != item.id) {
+                            skippedCount += 1
+                            if (minSkippedInstant == null || remoteUpdated < minSkippedInstant!!) {
+                                minSkippedInstant = remoteUpdated
+                            }
+                            continue
+                        }
                         queries.insertAnimal(
                             id = item.id,
                             ranch_id = item.ranchId,

@@ -98,6 +98,7 @@ class OfflineSyncEngine internal constructor(
                     var payloadElement = parsePayload(mutation.payloadJson)
                     val entityIds = extractEntityIds(payloadElement)
                     if (entityIds.any { it in deferredEntityIds }) {
+                        deferredEntityIds += entityIds
                         continue
                     }
 

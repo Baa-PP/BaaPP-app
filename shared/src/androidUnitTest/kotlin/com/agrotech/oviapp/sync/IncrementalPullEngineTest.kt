@@ -365,6 +365,52 @@ class IncrementalPullEngineTest {
     }
 
     @Test
+    fun supersededSummaryWithOldFolioOwnedByAnotherRowBypassesFolioCheckAndAdvancesWatermark() = runTest {
+        insertAnimal("a-local-newer", "OV-NEW-FOLIO", "2026-11-30T12:00:00Z")
+        insertAnimal("a-other", "OV-OLD-FOLIO", "2026-11-30T11:00:00Z")
+
+        val client = HttpClient(MockEngine {
+            respond(
+                content = """
+                    {
+                      "items": [
+                        {
+                          "id": "a-local-newer",
+                          "ranchId": "r1",
+                          "folioInterno": "OV-OLD-FOLIO",
+                          "sex": "FEMALE",
+                          "lifeStage": "ADULT",
+                          "reproductiveStatus": "EMPTY",
+                          "breed": "DORPER",
+                          "color": "Blanco",
+                          "birthDate": "2024-01-01",
+                          "status": "ACTIVE",
+                          "updatedAt": "2026-11-30T10:00:00Z"
+                        }
+                      ],
+                      "page": 0,
+                      "size": 50,
+                      "totalElements": 1,
+                      "totalPages": 1
+                    }
+                """.trimIndent(),
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        })
+
+        val engine = IncrementalPullEngine(
+            database = database,
+            api = KtorSyncPullApi(client, "https://api.baapp.mx", accessToken = { "jwt" }),
+        )
+        val outcome = engine.pullIncremental("r1")
+
+        assertEquals(PullOutcome.NothingNew, outcome)
+        assertEquals("OV-NEW-FOLIO", database.oviAppDatabaseQueries.selectAnimalById("a-local-newer").executeAsOne().folio_interno)
+        assertEquals("2026-11-30T10:00:00Z", database.oviAppDatabaseQueries.selectSyncWatermark("r1").executeAsOne())
+    }
+
+    @Test
     fun unparseableUpdatedAtSkipsRowAndHoldsWatermark() = runTest {
         val client = HttpClient(MockEngine {
             respond(

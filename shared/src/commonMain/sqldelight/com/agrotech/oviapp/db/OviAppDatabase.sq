@@ -185,6 +185,16 @@ UPDATE pending_sync_events
 SET payload_json = :payloadJson
 WHERE mutation_id = :mutationId AND sync_status = 'PENDING';
 
+updatePendingAnimalLocalPhoto:
+UPDATE pending_sync_events
+SET local_photo_path = :localPhotoPath
+WHERE sync_status = 'PENDING'
+  AND entity_type = 'ANIMAL'
+  AND (
+    payload_json LIKE ('%"id":"' || :animalId || '"%') ESCAPE '\' OR
+    payload_json LIKE ('%"animalId":"' || :animalId || '"%') ESCAPE '\'
+  );
+
 updateAnimalPhotoS3Key:
 UPDATE local_animals
 SET photo_s3_key = :photoS3Key,

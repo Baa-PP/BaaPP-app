@@ -191,7 +191,7 @@ class MainAppViewModel(
                                 "${outcome.syncedCount} sincronizado(s); ${outcome.failedCount} pendiente(s) de reintento."
                             }
                             outcome.missingPhotoCount > 0 -> {
-                                "${outcome.syncedCount} sincronizado(s); ${outcome.missingPhotoCount} cambio(s) con foto local faltante. Edita el ejemplar para reemplazar o quitar la foto."
+                                "${outcome.syncedCount} sincronizado(s); ${outcome.missingPhotoCount} cambio(s) con foto local faltante (si es un ejemplar, edítalo para reemplazar o quitar la foto)."
                             }
                             else -> "${outcome.syncedCount} cambio(s) sincronizado(s)."
                         }

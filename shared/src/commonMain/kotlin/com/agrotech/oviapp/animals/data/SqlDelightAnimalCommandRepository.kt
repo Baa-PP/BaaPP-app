@@ -260,6 +260,10 @@ class SqlDelightAnimalCommandRepository(
                                 photoSequence = createdMutation.sequence,
                                 id = animalId,
                             )
+                            queries.updatePendingAnimalLocalPhoto(
+                                localPhotoPath = resolvedLocalPhotoPath,
+                                animalId = animalId,
+                            )
                         }
                     }
                 } else {

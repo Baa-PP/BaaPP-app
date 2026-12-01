@@ -311,6 +311,18 @@ class MediaUploadSyncTest {
             payloadJson = """{"id":"w-dep","animalId":"a-missing"}""",
             accountId = "dueno",
         ) {}
+        val mTransitive = queue.writeAndEnqueue(
+            entityType = SyncEntityType.ANIMAL,
+            operation = SyncOperation.UPDATE,
+            payloadJson = """{"id":"w-dep","animalId":"a-transitive"}""",
+            accountId = "dueno",
+        ) {}
+        val mTransitiveChild = queue.writeAndEnqueue(
+            entityType = SyncEntityType.WEIGHT_MEASUREMENT,
+            operation = SyncOperation.CREATE,
+            payloadJson = """{"id":"w-trans","animalId":"a-transitive"}""",
+            accountId = "dueno",
+        ) {}
         val mIndependent = queue.writeAndEnqueue(
             entityType = SyncEntityType.ANIMAL,
             operation = SyncOperation.CREATE,
@@ -347,7 +359,7 @@ class MediaUploadSyncTest {
         assertEquals(SyncOutcome.Success(syncedCount = 1, failedCount = 0, missingPhotoCount = 1), outcome)
         assertEquals(listOf(mIndependent.mutationId), sentBatchIds)
         assertEquals(
-            listOf(mMissing.mutationId, mDependent.mutationId),
+            listOf(mMissing.mutationId, mDependent.mutationId, mTransitive.mutationId, mTransitiveChild.mutationId),
             queue.pendingForAccount("dueno").map { it.mutationId },
         )
     }
