@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -90,11 +89,7 @@ fun LoginScreen(
                 style = MaterialTheme.typography.titleMedium.copy(
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Medium
-                )
-            )
-            Text(
-                text = "Captura Offline-First · AgroTech TECOWEEK",
-                style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                ),
                 modifier = Modifier.padding(top = 4.dp, bottom = 24.dp)
             )
 
@@ -230,26 +225,6 @@ fun LoginScreen(
                             )
                         }
                     }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            // Offline Note
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(FieldPalette.SOFT_PASTURE))
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "🔒 Sesión Cifrada Offline:\nUna vez autenticado por primera vez, podrás abrir la app y capturar en corrales sin conexión a internet.",
-                        style = MaterialTheme.typography.bodySmall.copy(color = Color(FieldPalette.PASTURE)),
-                        lineHeight = 18.sp
-                    )
                 }
             }
         }

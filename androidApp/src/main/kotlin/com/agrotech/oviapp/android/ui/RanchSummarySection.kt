@@ -1,25 +1,42 @@
 package com.agrotech.oviapp.android.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.agrotech.oviapp.android.ui.theme.FieldPalette
 import com.agrotech.oviapp.auth.domain.AuthSession
 import com.agrotech.oviapp.summary.RanchSummary
@@ -61,53 +78,66 @@ internal suspend fun loadRanchSummary(
 }
 
 /**
- * Tarjetas del resumen del rancho, calculadas desde la base local: se ven igual con o sin señal. Cada
- * número coincide con la lista correspondiente del inventario.
+ * Resumen moderno del rebaño: tarjeta Hero principal + desglose + fila de alertas.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RanchSummarySection(state: RanchSummaryUi, modifier: Modifier = Modifier) {
-    Column(modifier) {
-        Text(
-            text = "Resumen del rancho",
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-        )
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when (state) {
-            RanchSummaryUi.Loading -> Text("Calculando…", modifier = Modifier.padding(top = 8.dp))
-            RanchSummaryUi.NoPermission -> Text(
-                "Sin permiso de lectura para ver los conteos del rancho.",
-                modifier = Modifier.padding(top = 8.dp),
+            RanchSummaryUi.Loading -> SummaryStateCard("Cargando resumen del rebaño…")
+            RanchSummaryUi.NoPermission -> SummaryStateCard(
+                "Sin permiso de lectura para ver el resumen del rancho."
             )
-            RanchSummaryUi.Unassigned -> Text(
-                "El resumen se muestra cuando la sesión tiene un rancho asignado.",
-                modifier = Modifier.padding(top = 8.dp),
+            RanchSummaryUi.Unassigned -> SummaryStateCard(
+                "El resumen se muestra cuando la sesión tiene un rancho asignado."
             )
-            RanchSummaryUi.LoadError -> Text(
-                "No se pudieron leer los datos guardados en este celular. Intenta de nuevo al volver a esta pantalla.",
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(top = 8.dp),
+            RanchSummaryUi.LoadError -> SummaryStateCard(
+                "No se pudieron leer los datos guardados en este celular. Intenta de nuevo al volver.",
+                isError = true
             )
             is RanchSummaryUi.Ready -> {
                 val s = state.summary
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+
+                HeroFlockCard(s)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    SummaryCard("Animales activos", s.activeAnimals)
-                    SummaryCard(
-                        "Vientres",
-                        s.ewes,
-                        "Gestantes ${s.pregnantEwes} · Lactando ${s.lactatingEwes} · Vacías ${s.emptyEwes}",
+                    BreakdownCard(
+                        title = "Vientres",
+                        accentColor = Color(FieldPalette.FEMALE),
+                        detail = "${s.pregnantEwes} gest. · ${s.lactatingEwes} lact. · ${s.emptyEwes} vac.",
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
-                    SummaryCard("Sementales", s.rams)
-                    SummaryCard(
-                        "Crías",
-                        s.lambs,
-                        "Lactancia ${s.lactatingLambs} · Engorda ${s.fatteningLambs} · Reemplazo ${s.replacementLambs}",
+                    BreakdownCard(
+                        title = "Crías",
+                        accentColor = Color(FieldPalette.MALE),
+                        detail = "${s.lactatingLambs} lact. · ${s.fatteningLambs} eng. · ${s.replacementLambs} reem.",
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     )
-                    SummaryCard("Destetes pendientes", s.pendingWeanings, highlight = s.pendingWeanings > 0)
-                    SummaryCard("Mortalidad del mes", s.deathsThisMonth, highlight = s.deathsThisMonth > 0)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    StatusAlertCard(
+                        label = "Destetes pendientes",
+                        count = s.pendingWeanings,
+                        alertStyle = AlertStyle.WARNING,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
+                    StatusAlertCard(
+                        label = "Mortalidad del mes",
+                        count = s.deathsThisMonth,
+                        alertStyle = AlertStyle.DANGER,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    )
                 }
             }
         }
@@ -115,25 +145,246 @@ fun RanchSummarySection(state: RanchSummaryUi, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun SummaryCard(label: String, count: Long, detail: String? = null, highlight: Boolean = false) {
-    val ink = if (highlight) Color(FieldPalette.WARNING_INK) else MaterialTheme.colorScheme.onSurface
+private fun SummaryStateCard(message: String, isError: Boolean = false) {
     Card(
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (highlight) Color(FieldPalette.WARNING_CONTAINER) else MaterialTheme.colorScheme.surface
-        ),
-        modifier = Modifier
-            .widthIn(min = 150.dp)
-            .heightIn(min = 56.dp)
-            // Un lector de pantalla lee "Vientres: 4. Gestantes 2…" en lugar de números sueltos.
-            .semantics { contentDescription = listOfNotNull("$label: $count", detail).joinToString(". ") },
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
     ) {
-        Column(Modifier.padding(12.dp)) {
-            Text(count.toString(), style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold, color = ink))
-            Text(label, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold, color = ink))
-            if (detail != null) {
-                Text(detail, style = MaterialTheme.typography.bodySmall.copy(color = ink))
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(16.dp),
+        )
+    }
+}
+
+@Composable
+private fun HeroFlockCard(summary: RanchSummary) {
+    val heroBrush = Brush.linearGradient(
+        colors = listOf(Color(0xFF14452F), Color(FieldPalette.PASTURE), Color(0xFF256D2B))
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(heroBrush)
+            .semantics {
+                contentDescription =
+                    "Animales activos: ${summary.activeAnimals}. Vientres: ${summary.ewes}. Sementales: ${summary.rams}. Crías: ${summary.lambs}."
             }
+            .padding(20.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "REBAÑO ACTIVO",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    color = Color.White.copy(alpha = 0.8f),
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.1.sp,
+                ),
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = summary.activeAnimals.toString(),
+                    style = MaterialTheme.typography.displaySmall.copy(
+                        fontSize = 40.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    ),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (summary.activeAnimals == 1L) "cabeza" else "cabezas",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    modifier = Modifier.padding(bottom = 7.dp),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .padding(vertical = 10.dp, horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HeroStatItem("Vientres", summary.ewes, Modifier.weight(1f))
+                HeroDivider()
+                HeroStatItem("Sementales", summary.rams, Modifier.weight(1f))
+                HeroDivider()
+                HeroStatItem("Crías", summary.lambs, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroStatItem(label: String, count: Long, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+            ),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                color = Color.White.copy(alpha = 0.85f),
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun HeroDivider() {
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(28.dp)
+            .background(Color.White.copy(alpha = 0.22f))
+    )
+}
+
+@Composable
+private fun BreakdownCard(
+    title: String,
+    accentColor: Color,
+    detail: String,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = modifier.semantics { contentDescription = "$title: $detail" },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(accentColor)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                )
+            }
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private enum class AlertStyle { WARNING, DANGER }
+
+@Composable
+private fun StatusAlertCard(
+    label: String,
+    count: Long,
+    alertStyle: AlertStyle,
+    modifier: Modifier = Modifier,
+) {
+    val active = count > 0L
+    val container = when {
+        !active -> MaterialTheme.colorScheme.surface
+        alertStyle == AlertStyle.WARNING -> Color(FieldPalette.WARNING_CONTAINER)
+        else -> Color(FieldPalette.ALERT_CONTAINER)
+    }
+    val ink = when {
+        !active -> MaterialTheme.colorScheme.onSurface
+        alertStyle == AlertStyle.WARNING -> Color(FieldPalette.WARNING_INK)
+        else -> Color(FieldPalette.ALERT)
+    }
+    val iconColor = when {
+        !active -> MaterialTheme.colorScheme.primary
+        alertStyle == AlertStyle.WARNING -> Color(FieldPalette.WARNING_INK)
+        else -> Color(FieldPalette.ALERT)
+    }
+    val border = if (active) {
+        ink.copy(alpha = 0.24f)
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = container),
+        border = BorderStroke(1.dp, border),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (active) 0.dp else 1.dp),
+        modifier = modifier
+            .heightIn(min = 84.dp)
+            .semantics { contentDescription = "$label: $count" },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = ink,
+                    ),
+                )
+                Icon(
+                    imageVector = if (active) Icons.Rounded.Warning else Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = iconColor,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    color = ink,
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
