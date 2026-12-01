@@ -81,7 +81,12 @@ class DisposeAnimalUseCase(
     private val queries get() = database.oviAppDatabaseQueries
     private val json = Json { encodeDefaults = true }
 
-    fun recordDeath(animalId: String, input: MortalityInput): DisposalResult {
+    fun recordDeath(
+        animalId: String,
+        input: MortalityInput,
+        accountId: String? = null,
+        verifySessionBeforeWrite: () -> Unit = {},
+    ): DisposalResult {
         val animal = queries.selectAnimalById(animalId).executeAsOneOrNull() ?: return DisposalResult.AnimalNotFound
         if (animal.status != AnimalStatus.ACTIVE.name) return DisposalResult.Rejected(listOf(DisposalError.ANIMAL_NOT_ACTIVE))
 
@@ -100,16 +105,22 @@ class DisposeAnimalUseCase(
             mortality_cause = cause,
             life_stage_at_death = stageAtDeath.name,
         )
-        return save(updated) {
+        return save(updated, accountId = accountId, verifySessionBeforeWrite = verifySessionBeforeWrite) {
             queries.markAnimalDeceased(updated.mortality_date, cause, stageAtDeath.name, now(), animal.id)
         }
     }
 
-    fun recordSale(animalId: String): DisposalResult {
+    fun recordSale(
+        animalId: String,
+        accountId: String? = null,
+        verifySessionBeforeWrite: () -> Unit = {},
+    ): DisposalResult {
         val animal = queries.selectAnimalById(animalId).executeAsOneOrNull() ?: return DisposalResult.AnimalNotFound
         if (animal.status != AnimalStatus.ACTIVE.name) return DisposalResult.Rejected(listOf(DisposalError.ANIMAL_NOT_ACTIVE))
 
-        return save(animal.copy(status = AnimalStatus.SOLD.name)) { queries.markAnimalSold(now(), animal.id) }
+        return save(animal.copy(status = AnimalStatus.SOLD.name), accountId = accountId, verifySessionBeforeWrite = verifySessionBeforeWrite) {
+            queries.markAnimalSold(now(), animal.id)
+        }
     }
 
     fun mortalitySummary(ranchId: String, from: LocalDate, to: LocalDate): List<MortalitySummaryRow> =
@@ -126,14 +137,33 @@ class DisposeAnimalUseCase(
      * y esta escritura, el UPDATE no cambia nada y no se encola el evento: su payload viejo pisaría en el
      * servidor la baja que sí se guardó.
      */
-    private fun save(updated: Local_animals, write: () -> Unit): DisposalResult {
-        val mutation = queue.writeAndEnqueueIfChanged(
-            entityType = SyncEntityType.ANIMAL,
-            operation = SyncOperation.UPDATE,
-            payloadJson = json.encodeToString(updated.toPayload()),
-        ) {
+    private fun save(
+        updated: Local_animals,
+        accountId: String? = null,
+        verifySessionBeforeWrite: () -> Unit = {},
+        write: () -> Unit,
+    ): DisposalResult {
+        val payloadJson = json.encodeToString(updated.toPayload())
+        val writeBlock: () -> Long = {
+            verifySessionBeforeWrite()
             write()
             queue.changedRows()
+        }
+        val mutation = if (accountId != null) {
+            queue.writeAndEnqueueIfChanged(
+                entityType = SyncEntityType.ANIMAL,
+                operation = SyncOperation.UPDATE,
+                payloadJson = payloadJson,
+                accountId = accountId,
+                write = writeBlock,
+            )
+        } else {
+            queue.writeAndEnqueueIfChanged(
+                entityType = SyncEntityType.ANIMAL,
+                operation = SyncOperation.UPDATE,
+                payloadJson = payloadJson,
+                write = writeBlock,
+            )
         }
         return if (mutation == null) DisposalResult.Rejected(listOf(DisposalError.ANIMAL_NOT_ACTIVE)) else DisposalResult.Done
     }

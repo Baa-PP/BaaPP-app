@@ -7,7 +7,14 @@ import kotlin.uuid.Uuid
 interface WeightStore {
     fun animal(animalId: String): AnimalForWeighing?
     fun weights(animalId: String): List<WeightRecord>
-    fun insert(animal: AnimalForWeighing, id: String, weight: ValidWeight, nowIso: String)
+    fun insert(
+        animal: AnimalForWeighing,
+        id: String,
+        weight: ValidWeight,
+        nowIso: String,
+        accountId: String? = null,
+        verifySessionBeforeWrite: () -> Unit = {},
+    )
 }
 
 sealed interface RecordWeightResult {
@@ -26,14 +33,19 @@ class RecordWeightUseCase(
     private val newId: () -> String = { Uuid.random().toString() },
     private val now: () -> String = { Clock.System.now().toString() },
 ) {
-    fun record(animalId: String, input: WeightInput): RecordWeightResult {
+    fun record(
+        animalId: String,
+        input: WeightInput,
+        accountId: String? = null,
+        verifySessionBeforeWrite: () -> Unit = {},
+    ): RecordWeightResult {
         val animal = store.animal(animalId) ?: return RecordWeightResult.AnimalNotFound
         val weight = when (val validation = WeightRules.validate(animal, input)) {
             is WeightValidation.Invalid -> return RecordWeightResult.Rejected(validation.errors)
             is WeightValidation.Valid -> validation.weight
         }
         val id = newId()
-        store.insert(animal, id, weight, now())
+        store.insert(animal, id, weight, now(), accountId = accountId, verifySessionBeforeWrite = verifySessionBeforeWrite)
 
         val history = WeightGain.history(animal.birthDate, store.weights(animal.id))
         return RecordWeightResult.Recorded(entry = history.entries.first { it.record.id == id }, history = history)

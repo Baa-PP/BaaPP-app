@@ -16,11 +16,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import com.agrotech.oviapp.domain.model.Sex
 import com.agrotech.oviapp.weaning.ConfirmWeaningInput
 import com.agrotech.oviapp.weaning.ConfirmWeaningResult
@@ -46,9 +49,10 @@ fun ConfirmWeaningForm(
     folioInterno: String,
     sex: Sex,
     existing: ExistingWeaningWeight?,
-    onConfirm: (ConfirmWeaningInput) -> ConfirmWeaningResult,
+    onConfirm: suspend (ConfirmWeaningInput) -> ConfirmWeaningResult,
     modifier: Modifier = Modifier,
 ) {
+    val scope = rememberCoroutineScope()
     val destinations = WeaningDestination.optionsFor(sex)
     var destination by rememberSaveable(animalId) { mutableStateOf(WeaningDestination.LAMB_FATTENING) }
     var weight by rememberSaveable(animalId) { mutableStateOf("") }
@@ -58,6 +62,8 @@ fun ConfirmWeaningForm(
     }
     var invalidDate by rememberSaveable(animalId) { mutableStateOf(false) }
     var result by remember(animalId) { mutableStateOf<ConfirmWeaningResult?>(null) }
+    var submitError by remember(animalId) { mutableStateOf<String?>(null) }
+    var isSubmitting by remember(animalId) { mutableStateOf(false) }
     val rejected = result as? ConfirmWeaningResult.Rejected
     val showScrotal = WeightRules.scrotalCircumferenceAvailable(sex)
 
@@ -75,6 +81,7 @@ fun ConfirmWeaningForm(
             OutlinedTextField(
                 value = weight,
                 onValueChange = { weight = it },
+                enabled = !isSubmitting,
                 label = { Text("Peso al destete (kg)") },
                 isError = rejected?.weightErrors?.any {
                     it == WeightError.INVALID_WEIGHT_KG || it == WeightError.INVALID_WEIGHT_PRECISION
@@ -87,6 +94,7 @@ fun ConfirmWeaningForm(
                 OutlinedTextField(
                     value = scrotal,
                     onValueChange = { scrotal = it },
+                    enabled = !isSubmitting,
                     label = { Text("Circunferencia escrotal (cm, opcional)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -96,6 +104,7 @@ fun ConfirmWeaningForm(
             OutlinedTextField(
                 value = dateText,
                 onValueChange = { dateText = it },
+                enabled = !isSubmitting,
                 label = { Text("Fecha de destete (AAAA-MM-DD)") },
                 isError = invalidDate,
                 singleLine = true,
@@ -110,6 +119,7 @@ fun ConfirmWeaningForm(
                 FilterChip(
                     selected = option == destination,
                     onClick = { destination = option },
+                    enabled = !isSubmitting,
                     label = { Text(option.label()) },
                     modifier = Modifier.heightIn(min = 56.dp),
                 )
@@ -118,24 +128,49 @@ fun ConfirmWeaningForm(
 
         Button(
             onClick = {
+                if (isSubmitting) return@Button
                 val date = existing?.date ?: runCatching { LocalDate.parse(dateText.trim()) }.getOrNull()
                 invalidDate = date == null
                 if (date != null) {
-                    result = onConfirm(
-                        ConfirmWeaningInput(
-                            weaningDate = date,
-                            weaningWeightKg = existing?.weightKg ?: weight,
-                            destination = destination,
-                            scrotalCircumferenceCm = scrotal.takeIf { showScrotal && existing == null },
-                        ),
-                    )
+                    val submittedWeight = weight
+                    val submittedScrotal = scrotal
+                    weight = ""
+                    scrotal = ""
+                    submitError = null
+                    isSubmitting = true
+                    scope.launch {
+                        try {
+                            val confirmResult = onConfirm(
+                                ConfirmWeaningInput(
+                                    weaningDate = date,
+                                    weaningWeightKg = existing?.weightKg ?: submittedWeight,
+                                    destination = destination,
+                                    scrotalCircumferenceCm = submittedScrotal.takeIf { showScrotal && existing == null },
+                                ),
+                            )
+                            result = confirmResult
+                            if (confirmResult !is ConfirmWeaningResult.Confirmed) {
+                                if (weight.isEmpty()) weight = submittedWeight
+                                if (scrotal.isEmpty()) scrotal = submittedScrotal
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (weight.isEmpty()) weight = submittedWeight
+                            if (scrotal.isEmpty()) scrotal = submittedScrotal
+                            submitError = e.message ?: "No se pudo confirmar el destete."
+                        } finally {
+                            isSubmitting = false
+                        }
+                    }
                 }
             },
-            enabled = result !is ConfirmWeaningResult.Confirmed,
+            enabled = !isSubmitting && result !is ConfirmWeaningResult.Confirmed,
             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
         ) { Text("Confirmar destete") }
 
         if (invalidDate) Text("Escribe la fecha como 2026-11-22.", color = MaterialTheme.colorScheme.error)
+        submitError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         rejected?.weaningErrors?.forEach { Text(it.message(), color = MaterialTheme.colorScheme.error) }
         rejected?.weightErrors?.forEach { Text(it.message(), color = MaterialTheme.colorScheme.error) }
         when (val done = result) {

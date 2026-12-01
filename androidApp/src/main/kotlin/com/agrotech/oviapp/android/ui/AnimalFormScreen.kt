@@ -334,7 +334,11 @@ fun AnimalFormScreen(
             TopAppBar(
                 title = { Text(screenTitle, fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    TextButton(onClick = handleCancelAndCleanup, enabled = !isSaving) {
+                    TextButton(
+                        onClick = handleCancelAndCleanup,
+                        enabled = !isSaving,
+                        modifier = Modifier.heightIn(min = 56.dp)
+                    ) {
                         Text("← Cancelar", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
                     }
                 },
@@ -512,7 +516,9 @@ fun AnimalFormScreen(
                                     selectedContainerColor = Color(femaleIdentity.container),
                                     selectedLabelColor = Color(femaleIdentity.content)
                                 ),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 56.dp)
                             )
                             FilterChip(
                                 selected = sex == Sex.MALE,
@@ -532,7 +538,9 @@ fun AnimalFormScreen(
                                     selectedContainerColor = Color(maleIdentity.container),
                                     selectedLabelColor = Color(maleIdentity.content)
                                 ),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 56.dp)
                             )
                         }
 
@@ -916,7 +924,8 @@ fun AnimalFormScreen(
                                     photoS3Key = null
                                     photoModified = true
                                 },
-                                enabled = !isCompressingPhoto && !isSaving
+                                enabled = !isCompressingPhoto && !isSaving,
+                                modifier = Modifier.heightIn(min = 56.dp)
                             ) {
                                 Text("Quitar Foto", color = MaterialTheme.colorScheme.error)
                             }

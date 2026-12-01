@@ -277,7 +277,10 @@ fun InventoryScreen(
                     )
                 },
                 navigationIcon = {
-                    androidx.compose.material3.TextButton(onClick = onBackClick) {
+                    androidx.compose.material3.TextButton(
+                        onClick = onBackClick,
+                        modifier = Modifier.heightIn(min = 56.dp)
+                    ) {
                         Text("← Volver", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
                     }
                 },
@@ -321,7 +324,7 @@ fun InventoryScreen(
                                 fontWeight = if (safeTabIndex == index) FontWeight.Bold else FontWeight.Normal
                             )
                         },
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier.heightIn(min = 56.dp)
                     )
                 }
             }
@@ -359,25 +362,29 @@ fun InventoryScreen(
                             selected = selectedReproductiveStatus == null,
                             onClick = { onSelectedReproductiveStatusChange(null) },
                             label = { Text("Todas") },
-                            colors = softFilterColors
+                            colors = softFilterColors,
+                            modifier = Modifier.heightIn(min = 56.dp)
                         )
                         FilterChip(
                             selected = selectedReproductiveStatus == ReproductiveStatus.EMPTY,
                             onClick = { onSelectedReproductiveStatusChange(ReproductiveStatus.EMPTY) },
                             label = { Text("Vacías") },
-                            colors = softFilterColors
+                            colors = softFilterColors,
+                            modifier = Modifier.heightIn(min = 56.dp)
                         )
                         FilterChip(
                             selected = selectedReproductiveStatus == ReproductiveStatus.PREGNANT,
                             onClick = { onSelectedReproductiveStatusChange(ReproductiveStatus.PREGNANT) },
                             label = { Text("Gestantes") },
-                            colors = softFilterColors
+                            colors = softFilterColors,
+                            modifier = Modifier.heightIn(min = 56.dp)
                         )
                         FilterChip(
                             selected = selectedReproductiveStatus == ReproductiveStatus.LACTATING,
                             onClick = { onSelectedReproductiveStatusChange(ReproductiveStatus.LACTATING) },
                             label = { Text("Lactando") },
-                            colors = softFilterColors
+                            colors = softFilterColors,
+                            modifier = Modifier.heightIn(min = 56.dp)
                         )
                     }
                 } else if (currentTab == InventoryTab.LAMBS) {
@@ -394,25 +401,29 @@ fun InventoryScreen(
                             selected = selectedLifeStage == null,
                             onClick = { onSelectedLifeStageChange(null) },
                             label = { Text("Todas") },
-                            colors = softFilterColors
+                            colors = softFilterColors,
+                            modifier = Modifier.heightIn(min = 56.dp)
                         )
                         FilterChip(
                             selected = selectedLifeStage == LifeStage.LAMB_LACTATING,
                             onClick = { onSelectedLifeStageChange(LifeStage.LAMB_LACTATING) },
                             label = { Text("Lactancia") },
-                            colors = softFilterColors
+                            colors = softFilterColors,
+                            modifier = Modifier.heightIn(min = 56.dp)
                         )
                         FilterChip(
                             selected = selectedLifeStage == LifeStage.LAMB_FATTENING,
                             onClick = { onSelectedLifeStageChange(LifeStage.LAMB_FATTENING) },
                             label = { Text("Engorda") },
-                            colors = softFilterColors
+                            colors = softFilterColors,
+                            modifier = Modifier.heightIn(min = 56.dp)
                         )
                         FilterChip(
                             selected = selectedLifeStage == LifeStage.EWE_REPLACEMENT,
                             onClick = { onSelectedLifeStageChange(LifeStage.EWE_REPLACEMENT) },
                             label = { Text("Reemplazo") },
-                            colors = softFilterColors
+                            colors = softFilterColors,
+                            modifier = Modifier.heightIn(min = 56.dp)
                         )
                     }
                 }
@@ -499,7 +510,7 @@ fun InventoryScreen(
                                                 paginationRetryTrigger++
                                             }
                                         },
-                                        modifier = Modifier.heightIn(min = 48.dp)
+                                        modifier = Modifier.heightIn(min = 56.dp)
                                     ) {
                                         Text("Reintentar")
                                     }
@@ -597,7 +608,7 @@ private fun EweCard(ewe: EweInventoryItem, onCardClick: () -> Unit, onEditClick:
                 ) {
                     TextButton(
                         onClick = onEditClick,
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier.heightIn(min = 56.dp)
                     ) {
                         Text("Editar Ficha", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                     }
@@ -694,7 +705,7 @@ private fun RamCard(ram: RamInventoryItem, onCardClick: () -> Unit, onEditClick:
                 ) {
                     TextButton(
                         onClick = onEditClick,
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier.heightIn(min = 56.dp)
                     ) {
                         Text("Editar Ficha", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                     }
@@ -769,7 +780,7 @@ private fun LambCard(lamb: LambInventoryItem, onCardClick: () -> Unit, onEditCli
                 ) {
                     TextButton(
                         onClick = onEditClick,
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier.heightIn(min = 56.dp)
                     ) {
                         Text("Editar Ficha", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                     }

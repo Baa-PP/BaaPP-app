@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -85,7 +86,10 @@ fun SavedBirthEventsScreen(
             TopAppBar(
                 title = { Text("Nacimientos Guardados", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    TextButton(onClick = onNavigateBack) {
+                    TextButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.heightIn(min = 56.dp)
+                    ) {
                         Text("← Volver", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
                     }
                 },
@@ -147,6 +151,7 @@ fun SavedBirthEventsScreen(
                             Spacer(modifier = Modifier.height(12.dp))
                             Button(
                                 onClick = { retryCounter += 1 },
+                                modifier = Modifier.heightIn(min = 56.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                             ) {
                                 Text("Reintentar")

@@ -95,7 +95,12 @@ class ConfirmWeaningUseCase(
             )
         }
 
-    fun confirm(animalId: String, input: ConfirmWeaningInput): ConfirmWeaningResult {
+    fun confirm(
+        animalId: String,
+        input: ConfirmWeaningInput,
+        accountId: String? = null,
+        verifySessionBeforeWrite: () -> Unit = {},
+    ): ConfirmWeaningResult {
         val lamb = queries.selectLambForWeaning(animalId).executeAsOneOrNull()
             ?: return ConfirmWeaningResult.AnimalNotFound
         val sex = Sex.valueOf(lamb.sex)
@@ -149,33 +154,43 @@ class ConfirmWeaningUseCase(
 
         val timestamp = now()
         var motherTransitioned = false
-        val mutation = queue.writeAndEnqueueIfChanged(SyncEntityType.WEANING, SyncOperation.CREATE, json.encodeToString(payload)) {
+        val payloadJson = json.encodeToString(payload)
+        val writeBlock: () -> Long = {
+            verifySessionBeforeWrite()
             // Primero la cría, con guarda: si otra escritura ya la desteteó, no se guarda ni se encola nada.
             queries.updateAnimalWeaning(weaningDate.toString(), stage, status, timestamp, lamb.id)
             val lambRows = queue.changedRows()
-            if (lambRows == 0L) return@writeAndEnqueueIfChanged 0L
-            if (existing == null) {
-                queries.insertWeightMeasurement(
-                    weightId,
-                    lamb.ranch_id,
-                    lamb.id,
-                    WeightMilestone.WEANING.name,
-                    weightHundredths / 100.0,
-                    scrotalHundredths?.let { it / 100.0 },
-                    weaningDate.toString(),
-                    null,
-                    timestamp,
-                    timestamp,
-                )
-            }
-            lamb.dam_id?.let { damId ->
-                val damStatus = queries.selectReproductiveStatus(damId, lamb.ranch_id).executeAsOneOrNull()
-                if (damStatus == ReproductiveStatus.LACTATING.name) {
-                    queries.markMotherEmptyAfterWeaning(timestamp, damId, lamb.ranch_id)
-                    motherTransitioned = true
+            if (lambRows == 0L) {
+                0L
+            } else {
+                if (existing == null) {
+                    queries.insertWeightMeasurement(
+                        weightId,
+                        lamb.ranch_id,
+                        lamb.id,
+                        WeightMilestone.WEANING.name,
+                        weightHundredths / 100.0,
+                        scrotalHundredths?.let { it / 100.0 },
+                        weaningDate.toString(),
+                        null,
+                        timestamp,
+                        timestamp,
+                    )
                 }
+                lamb.dam_id?.let { damId ->
+                    val damStatus = queries.selectReproductiveStatus(damId, lamb.ranch_id).executeAsOneOrNull()
+                    if (damStatus == ReproductiveStatus.LACTATING.name) {
+                        queries.markMotherEmptyAfterWeaning(timestamp, damId, lamb.ranch_id)
+                        motherTransitioned = true
+                    }
+                }
+                lambRows
             }
-            lambRows
+        }
+        val mutation = if (accountId != null) {
+            queue.writeAndEnqueueIfChanged(SyncEntityType.WEANING, SyncOperation.CREATE, payloadJson, accountId = accountId, write = writeBlock)
+        } else {
+            queue.writeAndEnqueueIfChanged(SyncEntityType.WEANING, SyncOperation.CREATE, payloadJson, write = writeBlock)
         }
         if (mutation == null) {
             return ConfirmWeaningResult.Rejected(listOf(WeaningError.ANIMAL_ALREADY_WEANED), emptyList())
