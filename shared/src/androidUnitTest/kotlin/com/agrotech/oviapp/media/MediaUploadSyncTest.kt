@@ -488,6 +488,89 @@ class MediaUploadSyncTest {
         )
     }
 
+    @Test
+    fun retryWithMetadataMutationEnqueuedBetweenAttemptsReusesCheckpointedS3Key() = runTest {
+        val m1 = queue.writeAndEnqueue(
+            entityType = SyncEntityType.ANIMAL,
+            operation = SyncOperation.CREATE,
+            payloadJson = """{"id":"a-retry-meta","photoS3Key":null}""",
+            localPhotoPath = "/app/files/pending_animal_photos/photo_1.jpg",
+            accountId = "dueno",
+        ) {
+            insertAnimal("a-retry-meta", "A-005", "2026-11-22T15:30:05.000Z")
+        }
+
+        var presignCalls = 0
+        var s3PutCalls = 0
+        var batchCalls = 0
+        var secondBatch: SyncBatchRequest? = null
+
+        val client = HttpClient(MockEngine { request ->
+            when {
+                request.url.encodedPath.endsWith("/api/v1/media/presigned-upload") -> {
+                    presignCalls += 1
+                    respond(
+                        content = """{"uploadUrl":"https://s3.us-east-2.amazonaws.com/bucket/r1/animals/p1.jpg","s3Key":"r1/animals/p1.jpg","expiresInSeconds":300}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                request.url.host.contains("amazonaws.com") -> {
+                    s3PutCalls += 1
+                    respond(content = "", status = HttpStatusCode.OK)
+                }
+                request.url.encodedPath.endsWith("/api/v1/sync/batch") -> {
+                    batchCalls += 1
+                    if (batchCalls == 1) {
+                        respondError(HttpStatusCode.ServiceUnavailable)
+                    } else {
+                        secondBatch = json.decodeFromString<SyncBatchRequest>((request.body as TextContent).text)
+                        val results = secondBatch!!.mutations.joinToString(",") {
+                            """{"mutation_id":"${it.mutationId}","status":"APPLIED"}"""
+                        }
+                        respond(
+                            content = """{"results":[$results]}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                }
+                else -> error("Unexpected request: ${request.url}")
+            }
+        })
+
+        val engine = OfflineSyncEngine(
+            queue = queue,
+            api = KtorSyncBatchApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            pendingProvider = { queue.pendingForAccount("dueno") },
+            mediaUploadApi = KtorMediaUploadApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            readPhotoBytes = { byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x00) },
+        )
+
+        assertIs<SyncOutcome.RetryLater>(engine.syncPending())
+        assertEquals(1, presignCalls)
+        assertEquals(1, s3PutCalls)
+
+        // Entre el primer fallo y el reintento se encola una edición de metadatos con la misma foto pendiente.
+        val m2 = queue.writeAndEnqueue(
+            entityType = SyncEntityType.ANIMAL,
+            operation = SyncOperation.UPDATE,
+            payloadJson = """{"animalId":"a-retry-meta","photoS3Key":null}""",
+            localPhotoPath = "/app/files/pending_animal_photos/photo_1.jpg",
+            accountId = "dueno",
+        ) {}
+
+        val retryOutcome = engine.syncPending()
+        assertEquals(SyncOutcome.Success(syncedCount = 2, failedCount = 0), retryOutcome)
+        assertEquals(1, presignCalls, "El reintento no debe volver a pedir URL pre-firmada")
+        assertEquals(1, s3PutCalls, "El reintento no debe volver a subir la foto a S3")
+        assertEquals(listOf(m1.mutationId, m2.mutationId), secondBatch!!.mutations.map { it.mutationId })
+        assertEquals(
+            "r1/animals/p1.jpg",
+            secondBatch!!.mutations[1].payload.jsonObject["photoS3Key"]?.jsonPrimitive?.contentOrNull,
+        )
+    }
+
     private fun insertAnimal(id: String, folio: String, updatedAt: String) {
         database.oviAppDatabaseQueries.insertAnimal(
             id = id,

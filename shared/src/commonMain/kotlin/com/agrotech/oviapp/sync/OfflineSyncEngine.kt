@@ -76,6 +76,13 @@ class OfflineSyncEngine internal constructor(
             var totalSynced = 0
             var totalFailed = 0
             val uploadedKeysByPath = mutableMapOf<String, String>()
+            for (mutation in pending) {
+                val path = mutation.localPhotoPath?.takeIf { it.isNotBlank() } ?: continue
+                val existingKey = extractUploadedS3Key(parsePayload(mutation.payloadJson))
+                if (existingKey != null) {
+                    uploadedKeysByPath[path] = existingKey
+                }
+            }
 
             for (chunk in pending.chunked(batchSize)) {
                 val dtoList = ArrayList<SyncBatchMutationDto>(chunk.size)
@@ -223,12 +230,15 @@ class OfflineSyncEngine internal constructor(
             JsonPrimitive(payloadJson)
         }
 
-    private fun hasUploadedS3Key(payload: JsonElement): Boolean {
-        val obj = payload as? JsonObject ?: return false
-        return listOf("s3Key", "photoS3Key", "evidencePhotoS3Key").any { key ->
-            !obj[key]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
+    private fun extractUploadedS3Key(payload: JsonElement): String? {
+        val obj = payload as? JsonObject ?: return null
+        return listOf("s3Key", "photoS3Key", "evidencePhotoS3Key").firstNotNullOfOrNull { key ->
+            obj[key]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
         }
     }
+
+    private fun hasUploadedS3Key(payload: JsonElement): Boolean =
+        extractUploadedS3Key(payload) != null
 
     private fun attachS3Key(
         payload: JsonElement,
