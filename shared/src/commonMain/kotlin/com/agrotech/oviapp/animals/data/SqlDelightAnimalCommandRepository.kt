@@ -173,6 +173,22 @@ class SqlDelightAnimalCommandRepository(
                 }
 
                 val mutation = if (isEdit && existingAnimal != null) {
+                    val pendingLocalPhoto = if (!formState.photoModified && existingAnimal.photo_s3_key.isNullOrBlank()) {
+                        formState.localPhotoPath
+                            ?: queries.selectLatestLocalPhotoByAnimalId(animalId).executeAsOneOrNull()?.local_photo_path
+                    } else {
+                        null
+                    }
+                    val resolvedPhotoS3Key = if (formState.photoModified) {
+                        formState.photoS3Key
+                    } else {
+                        existingAnimal.photo_s3_key ?: formState.photoS3Key
+                    }
+                    val resolvedLocalPhotoPath = if (formState.photoModified) {
+                        formState.localPhotoPath
+                    } else {
+                        pendingLocalPhoto
+                    }
                     val payload = AnimalUpdatePayload(
                         animalId = animalId,
                         folioInterno = targetFolio,
@@ -198,13 +214,13 @@ class SqlDelightAnimalCommandRepository(
                         mortalityDate = existingAnimal.mortality_date?.take(10),
                         mortalityCause = existingAnimal.mortality_cause,
                         lifeStageAtDeath = existingAnimal.life_stage_at_death,
-                        photoS3Key = formState.photoS3Key,
+                        photoS3Key = resolvedPhotoS3Key,
                     )
                     syncQueue.writeAndEnqueue(
                         entityType = SyncEntityType.ANIMAL,
                         operation = SyncOperation.UPDATE,
                         payloadJson = json.encodeToString(payload),
-                        localPhotoPath = formState.localPhotoPath,
+                        localPhotoPath = resolvedLocalPhotoPath,
                         accountId = capturedAccountId,
                     ) {
                         val live = sessionStorage.getSession()
@@ -232,12 +248,19 @@ class SqlDelightAnimalCommandRepository(
                             external_dam_folio = cleanExtDam,
                             entry_reason = formState.entryReason.name,
                             criador_name = cleanCriador,
-                            photo_s3_key = formState.photoS3Key,
+                            photo_s3_key = resolvedPhotoS3Key,
                             life_stage = formState.lifeStage.name,
                             reproductive_status = formState.reproductiveStatus.name,
                             updated_at = occurredAt,
                             id = animalId,
                         )
+                    }.also { createdMutation ->
+                        if (formState.photoModified) {
+                            queries.updateAnimalPhotoSequence(
+                                photoSequence = createdMutation.sequence,
+                                id = animalId,
+                            )
+                        }
                     }
                 } else {
                     val payload = AnimalCreateSyncPayload(
