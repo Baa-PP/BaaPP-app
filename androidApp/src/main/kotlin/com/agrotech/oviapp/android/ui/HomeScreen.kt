@@ -1,13 +1,15 @@
 package com.agrotech.oviapp.android.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,44 +18,57 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddCircle
+import androidx.compose.material.icons.rounded.DateRange
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.agrotech.oviapp.android.ui.theme.FieldDimens
 import com.agrotech.oviapp.android.ui.theme.FieldPalette
 import com.agrotech.oviapp.auth.domain.AuthSession
-import com.agrotech.oviapp.auth.domain.RanchPermission
 import com.agrotech.oviapp.auth.domain.UserRole
-import com.agrotech.oviapp.births.domain.model.BirthImmutabilityPolicy
 import com.agrotech.oviapp.summary.RanchSummary
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     session: AuthSession,
@@ -85,7 +100,7 @@ fun HomeScreen(
         onSyncFeedbackShown()
     }
 
-    val showUpcomingNotice: (String) -> Unit = { message ->
+    val showNotice: (String) -> Unit = { message ->
         scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(message)
@@ -93,43 +108,145 @@ fun HomeScreen(
     }
 
     val friendlyRole = when (capabilities.role) {
-        UserRole.OWNER -> "Dueño / Propietario"
-        UserRole.WORKER_BRANCH -> "Encargado de Corral"
-        UserRole.VET_TECHNICIAN -> "Médico Veterinario / Técnico"
-        UserRole.ASSOCIATION_SUPERUSER -> "Asociación Ganadera"
+        UserRole.OWNER -> "Propietario"
+        UserRole.WORKER_BRANCH -> "Encargado"
+        UserRole.VET_TECHNICIAN -> "Técnico Veterinario"
+        UserRole.ASSOCIATION_SUPERUSER -> "Asociación"
     }
 
-    val scopeSubtitle = if (capabilities.isMultiRanchScope) {
-        "Alcance: Multi-Rancho (${session.ranchId ?: "Asociación"})"
-    } else {
-        "Rancho: ${session.ranchId ?: "Sin rancho asignado"}"
+    val showSyncBanner = pendingSyncCount > 0L || unownedPendingSyncCount > 0L || isSyncing
+
+    val captureActions = buildList {
+        if (capabilities.canCapture) {
+            add(
+                DashboardAction(
+                    title = "Alta de ejemplar",
+                    subtitle = "Nuevo animal",
+                    icon = Icons.Rounded.Add,
+                    onClick = {
+                        if (session.ranchId.isNullOrBlank()) {
+                            showNotice("No tienes un rancho asignado para registrar ejemplares.")
+                        } else {
+                            onOpenRegisterAnimalClick()
+                        }
+                    }
+                )
+            )
+            add(
+                DashboardAction(
+                    title = "Registrar parto",
+                    subtitle = "Con foto (≤ 30 días)",
+                    icon = Icons.Rounded.AddCircle,
+                    onClick = {
+                        if (session.ranchId.isNullOrBlank()) {
+                            showNotice("No tienes un rancho asignado para registrar nacimientos.")
+                        } else {
+                            onOpenBirthEventClick()
+                        }
+                    }
+                )
+            )
+        }
+    }
+
+    val browseActions = buildList {
+        if (capabilities.canReadInventory) {
+            add(
+                DashboardAction(
+                    title = "Inventario del rebaño",
+                    subtitle = if (capabilities.canEditGeneralRecords) "Consultar y editar ejemplares" else "Consultar ejemplares",
+                    icon = Icons.AutoMirrored.Rounded.List,
+                    onClick = {
+                        if (session.ranchId.isNullOrBlank()) {
+                            showNotice("No tienes un rancho asignado para consultar inventario.")
+                        } else {
+                            onOpenInventoryClick()
+                        }
+                    }
+                )
+            )
+            add(
+                DashboardAction(
+                    title = "Nacimientos guardados",
+                    subtitle = "Historial de partos registrados",
+                    icon = Icons.Rounded.DateRange,
+                    onClick = {
+                        if (session.ranchId.isNullOrBlank()) {
+                            showNotice("No tienes un rancho asignado para consultar nacimientos.")
+                        } else {
+                            onOpenSavedBirthsClick()
+                        }
+                    }
+                )
+            )
+        }
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = "BaaPP (OviApp)",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = scopeSubtitle,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f)
+            Column {
+                TopAppBar(
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "B",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "BaaPP",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                )
+                                Text(
+                                    text = "${session.username} · $friendlyRole",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        TextButton(onClick = onLogoutClick, enabled = !isLoggingOut) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
                             )
-                        )
-                    }
-                },
-                actions = {
-                    TextButtonAction(text = "Salir", enabled = !isLoggingOut, onClick = onLogoutClick)
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    titleContentColor = MaterialTheme.colorScheme.onPrimary
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isLoggingOut) "Saliendo…" else "Salir",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface
+                    )
                 )
-            )
+                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+            }
         },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         modifier = modifier
@@ -137,373 +254,163 @@ fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
                 .padding(innerPadding)
-                .padding(16.dp)
-                .verticalScroll(scrollState)
+                .padding(horizontal = 16.dp, vertical = 16.dp)
+                .verticalScroll(scrollState),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Status Banner (Offline-First Ready + Role Context)
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(FieldPalette.SOFT_PASTURE))
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .background(Color(FieldPalette.PASTURE), shape = RoundedCornerShape(6.dp))
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = when {
-                                    capabilities.canCapture -> "Sesión activa · Captura offline lista"
-                                    capabilities.isReadOnlyMode -> "Sesión activa · Modo consulta"
-                                    else -> "Sesión activa · Edición habilitada"
-                                },
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(FieldPalette.PASTURE)
-                                )
-                            )
-                            Text(
-                                text = "Usuario: ${session.username} · Rol: $friendlyRole",
-                                style = MaterialTheme.typography.bodySmall.copy(color = Color(FieldPalette.PASTURE))
-                            )
-                        }
-                    }
-
-                    if (capabilities.role == UserRole.WORKER_BRANCH) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "Permisos asignados:",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(FieldPalette.PASTURE)
-                            )
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            PermissionBadge("Lectura", session.hasPermission(RanchPermission.LECTURA))
-                            PermissionBadge("Captura", session.hasPermission(RanchPermission.CAPTURA))
-                            PermissionBadge("Edición", session.hasPermission(RanchPermission.EDICION))
-                            PermissionBadge("Exportación", session.hasPermission(RanchPermission.EXPORTACION))
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = if (pendingSyncCount == 0L) {
-                            "Sincronización: Todo sincronizado"
-                        } else {
-                            "Sincronización: $pendingSyncCount cambio(s) pendiente(s)"
-                        },
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(FieldPalette.PASTURE)
-                        )
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Button(
-                        onClick = onSyncNowClick,
-                        enabled = !isSyncing && !isLoggingOut,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(FieldPalette.PASTURE),
-                            contentColor = Color(FieldPalette.ON_PASTURE)
-                        )
-                    ) {
-                        Text(if (isSyncing) "Sincronizando..." else "Sincronizar ahora")
-                    }
-
-                    if (unownedPendingSyncCount > 0L) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        InfoNoticeBanner(
-                            "Hay $unownedPendingSyncCount captura(s) previa(s) sin cuenta asignada. Asígnalas a tu cuenta actual para sincronizarlas."
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        OutlinedButton(
-                            onClick = onClaimUnownedPendingClick,
-                            enabled = !isSyncing && !isLoggingOut,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Asignar a mi cuenta y sincronizar")
-                        }
-                    }
-                }
+            if (showSyncBanner) {
+                SyncPendingBanner(
+                    pendingSyncCount = pendingSyncCount,
+                    unownedPendingSyncCount = unownedPendingSyncCount,
+                    isSyncing = isSyncing,
+                    enabled = !isSyncing && !isLoggingOut,
+                    onSyncNowClick = onSyncNowClick,
+                    onClaimUnownedPendingClick = onClaimUnownedPendingClick
+                )
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
-
-            // Resumen del rancho (APP-25): se recalcula cada vez que se vuelve a la pantalla principal.
             if (loadSummary != null) {
                 var summaryState by remember(session) { mutableStateOf<RanchSummaryUi>(RanchSummaryUi.Loading) }
                 LaunchedEffect(session) { summaryState = loadRanchSummary(session, loadSummary) }
                 RanchSummarySection(summaryState)
-                Spacer(modifier = Modifier.height(20.dp))
             }
 
-            Text(
-                text = "Módulos de Corral (MVP 2026)",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // 1. Inventario del Rebaño
-            ModuleCard(
-                title = "Inventario del Rebaño",
-                subtitle = "Hembras (vientres), Sementales y Crías",
-                badge = "APP-06"
-            ) {
-                if (!capabilities.canReadInventory && !capabilities.canCapture && !capabilities.canEditGeneralRecords) {
-                    RestrictedBanner("Sin permiso para consultar, capturar o editar en el inventario.")
-                } else {
-                    if (capabilities.canReadInventory || capabilities.canCapture) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (capabilities.canReadInventory) {
-                                OutlinedButton(
-                                    onClick = {
-                                        if (session.ranchId.isNullOrBlank()) {
-                                            showUpcomingNotice("No tienes un rancho asignado para consultar inventario.")
-                                        } else {
-                                            onOpenInventoryClick()
-                                        }
-                                    },
-                                    enabled = !isLoggingOut,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 56.dp),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text("Consultar")
-                                }
-                            }
-
-                            if (capabilities.canCapture) {
-                                Button(
-                                    onClick = {
-                                        if (session.ranchId.isNullOrBlank()) {
-                                            showUpcomingNotice("No tienes un rancho asignado para registrar ejemplares.")
-                                        } else {
-                                            onOpenRegisterAnimalClick()
-                                        }
-                                    },
-                                    enabled = !isLoggingOut,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 56.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                ) {
-                                    Text("Alta de Ejemplar")
-                                }
-                            }
-                        }
-                    }
-
-                    if (capabilities.canEditGeneralRecords && capabilities.canReadInventory) {
-                        if (capabilities.canReadInventory || capabilities.canCapture) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                if (session.ranchId.isNullOrBlank()) {
-                                    showUpcomingNotice("No tienes un rancho asignado para editar ejemplares.")
-                                } else {
-                                    onOpenInventoryClick()
-                                }
-                            },
-                            enabled = !isLoggingOut,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Editar Ficha / Reponer Arete")
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // 2. Registro de Partos con Foto
-            ModuleCard(
-                title = "Registro de Partos con Foto",
-                subtitle = "Regla anti-fraude de 30 días y deducción de crías",
-                badge = "APP-12"
-            ) {
-                if (!capabilities.canReadInventory && !capabilities.canCapture) {
-                    RestrictedBanner("Sin permisos para consultar o registrar nacimientos.")
-                } else {
-                    if (capabilities.canCapture) {
-                        Button(
-                            onClick = {
-                                if (session.ranchId.isNullOrBlank()) {
-                                    showUpcomingNotice("No tienes un rancho asignado para registrar nacimientos.")
-                                } else {
-                                    onOpenBirthEventClick()
-                                }
-                            },
-                            enabled = !isLoggingOut,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            )
-                        ) {
-                            Text("Registrar Parto (≤ 30 días)")
-                        }
-                    }
-
-                    if (capabilities.canReadInventory) {
-                        if (capabilities.canCapture) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                if (session.ranchId.isNullOrBlank()) {
-                                    showUpcomingNotice("No tienes un rancho asignado para consultar nacimientos.")
-                                } else {
-                                    onOpenSavedBirthsClick()
-                                }
-                            },
-                            enabled = !isLoggingOut,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Ver Nacimientos Guardados")
-                        }
-                    }
-
-                    if (capabilities.canEditSavedBirths) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedButton(
-                            onClick = { showUpcomingNotice("Corrección auditada de parto disponible para Técnico") },
-                            enabled = !isLoggingOut,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 56.dp),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Corregir / Auditar Nacimiento Guardado")
-                        }
-                    } else if (capabilities.showBirthImmutabilityNotice) {
-                        if (capabilities.canCapture || capabilities.canReadInventory) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                        }
-                        InfoNoticeBanner(
-                            BirthImmutabilityPolicy.AUDITED_CORRECTION_NOTICE
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // 3. Pesajes y Ganancia Diaria (GDP)
-            ModuleCard(
-                title = "Pesajes y Ganancia Diaria (GDP)",
-                subtitle = "Circunferencia escrotal, destetes a 75 días",
-                badge = "APP-15"
-            ) {
-                if (!capabilities.canReadInventory && !capabilities.canCapture) {
-                    RestrictedBanner("Sin permisos para consultar o capturar pesajes.")
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (capabilities.canReadInventory) {
-                            OutlinedButton(
-                                onClick = { showUpcomingNotice("Historial de pesajes disponible en APP-15") },
-                                enabled = !isLoggingOut,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 56.dp),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Ver Pesajes")
-                            }
-                        }
-
-                        if (capabilities.canCapture) {
-                            Button(
-                                onClick = { showUpcomingNotice("Captura de pesaje disponible en APP-15") },
-                                enabled = !isLoggingOut,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 56.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                )
-                            ) {
-                                Text("Capturar Pesaje")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (capabilities.canExport) {
-                Spacer(modifier = Modifier.height(12.dp))
-
-                ModuleCard(
-                    title = "Exportación de Reportes",
-                    subtitle = "Descarga de inventario e historial del rancho",
-                    badge = "Permitido"
+            if (captureActions.isEmpty() && browseActions.isEmpty()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                 ) {
-                    OutlinedButton(
-                        onClick = { showUpcomingNotice("Exportación de reportes disponible próximamente") },
-                        enabled = !isLoggingOut,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 56.dp),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("Exportar Datos del Rancho")
+                    Text(
+                        text = "Tu cuenta no tiene módulos habilitados para este rancho.",
+                        style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            } else {
+                if (captureActions.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Captura rápida",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            captureActions.forEach { action ->
+                                PrimaryCaptureCard(
+                                    action = action,
+                                    enabled = !isLoggingOut,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                )
+                            }
+                            if (captureActions.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+
+                if (browseActions.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Explorar",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                browseActions.forEachIndexed { idx, action ->
+                                    BrowseRowItem(
+                                        action = action,
+                                        enabled = !isLoggingOut
+                                    )
+                                    if (idx < browseActions.lastIndex) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+}
 
-            Spacer(modifier = Modifier.height(24.dp))
+private data class DashboardAction(
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val onClick: () -> Unit
+)
 
-            OutlinedButton(
-                onClick = onLogoutClick,
-                enabled = !isLoggingOut,
+@Composable
+private fun PrimaryCaptureCard(
+    action: DashboardAction,
+    enabled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = action.onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.primary,
+        shadowElevation = 2.dp,
+        modifier = modifier.heightIn(min = 108.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 56.dp),
-                shape = RoundedCornerShape(12.dp)
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
             ) {
+                Icon(
+                    imageVector = action.icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = if (isLoggingOut) "Cerrando sesión..." else "Cerrar Sesión Segura",
-                    color = MaterialTheme.colorScheme.error
+                    text = action.title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = action.subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f)
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -511,95 +418,154 @@ fun HomeScreen(
 }
 
 @Composable
-private fun TextButtonAction(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    TextButton(onClick = onClick, enabled = enabled) {
-        Text(text = text, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
+private fun BrowseRowItem(
+    action: DashboardAction,
+    enabled: Boolean
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 68.dp)
+            .clickable(enabled = enabled, onClick = action.onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(FieldPalette.SOFT_PASTURE)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = action.icon,
+                contentDescription = null,
+                tint = Color(FieldPalette.PASTURE),
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = action.title,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = action.subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp)
+        )
     }
 }
 
 @Composable
-private fun PermissionBadge(label: String, granted: Boolean) {
-    val bg = if (granted) Color(FieldPalette.PAPER) else Color(FieldPalette.NEUTRAL_CONTAINER)
-    val textColor = if (granted) Color(FieldPalette.PASTURE) else Color(FieldPalette.NEUTRAL_INK)
-    val prefix = if (granted) "✓ " else "✕ "
-    Text(
-        text = "$prefix$label",
-        style = MaterialTheme.typography.labelSmall.copy(
-            color = textColor,
-            fontWeight = if (granted) FontWeight.SemiBold else FontWeight.Normal
-        ),
-        modifier = Modifier
-            .background(bg, shape = RoundedCornerShape(6.dp))
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-    )
-}
-
-@Composable
-private fun RestrictedBanner(message: String) {
-    Text(
-        text = message,
-        style = MaterialTheme.typography.bodySmall.copy(color = Color(FieldPalette.NEUTRAL_INK)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(FieldPalette.NEUTRAL_CONTAINER), shape = RoundedCornerShape(8.dp))
-            .padding(10.dp)
-    )
-}
-
-@Composable
-private fun InfoNoticeBanner(message: String) {
-    Text(
-        text = message,
-        style = MaterialTheme.typography.bodySmall.copy(color = Color(FieldPalette.WARNING_INK)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(Color(FieldPalette.WARNING_CONTAINER), shape = RoundedCornerShape(8.dp))
-            .padding(10.dp)
-    )
-}
-
-@Composable
-private fun ModuleCard(
-    title: String,
-    subtitle: String,
-    badge: String,
-    content: @Composable () -> Unit = {}
+private fun SyncPendingBanner(
+    pendingSyncCount: Long,
+    unownedPendingSyncCount: Long,
+    isSyncing: Boolean,
+    enabled: Boolean,
+    onSyncNowClick: () -> Unit,
+    onClaimUnownedPendingClick: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(FieldPalette.SOFT_PASTURE)),
+        border = BorderStroke(1.dp, Color(FieldPalette.PASTURE).copy(alpha = 0.25f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                )
-                Text(
-                    text = badge,
-                    style = MaterialTheme.typography.labelSmall.copy(color = Color(FieldPalette.PASTURE)),
-                    modifier = Modifier
-                        .background(Color(FieldPalette.SOFT_PASTURE), shape = RoundedCornerShape(4.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
+            if (pendingSyncCount > 0L || isSyncing) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = Color(FieldPalette.PASTURE),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = if (isSyncing) {
+                                    "Sincronizando…"
+                                } else {
+                                    "$pendingSyncCount cambio(s) pendiente(s)"
+                                },
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(FieldPalette.PASTURE)
+                                )
+                            )
+                            Text(
+                                text = "Toca para subir a la nube",
+                                style = MaterialTheme.typography.bodySmall.copy(color = Color(FieldPalette.PASTURE))
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Button(
+                        onClick = onSyncNowClick,
+                        enabled = enabled,
+                        modifier = Modifier.heightIn(min = FieldDimens.MIN_TOUCH_TARGET_DP.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(FieldPalette.PASTURE),
+                            contentColor = Color(FieldPalette.ON_PASTURE)
+                        )
+                    ) {
+                        Text(if (isSyncing) "Enviando…" else "Sincronizar")
+                    }
+                }
             }
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-            content()
+
+            if (unownedPendingSyncCount > 0L) {
+                Text(
+                    text = "Hay $unownedPendingSyncCount captura(s) previa(s) sin cuenta asignada.",
+                    style = MaterialTheme.typography.bodySmall.copy(color = Color(FieldPalette.WARNING_INK)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(FieldPalette.WARNING_CONTAINER), shape = RoundedCornerShape(10.dp))
+                        .padding(10.dp)
+                )
+                OutlinedButton(
+                    onClick = onClaimUnownedPendingClick,
+                    enabled = enabled,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = FieldDimens.MIN_TOUCH_TARGET_DP.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Asignar a mi cuenta y sincronizar")
+                }
+            }
         }
     }
 }
