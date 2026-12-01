@@ -185,11 +185,15 @@ class MainAppViewModel(
                         syncFeedback = "Inicia sesión para sincronizar los cambios."
                     }
                     is SyncOutcome.Success -> {
-                        syncFeedback = if (outcome.failedCount == 0) {
-                            "${outcome.syncedCount} cambio(s) sincronizado(s)."
-                        } else {
-                            OfflineSyncWorker.enqueueOnReconnect(context)
-                            "${outcome.syncedCount} sincronizado(s); ${outcome.failedCount} pendiente(s) de reintento."
+                        syncFeedback = when {
+                            outcome.failedCount > 0 -> {
+                                OfflineSyncWorker.enqueueOnReconnect(context)
+                                "${outcome.syncedCount} sincronizado(s); ${outcome.failedCount} pendiente(s) de reintento."
+                            }
+                            outcome.missingPhotoCount > 0 -> {
+                                "${outcome.syncedCount} sincronizado(s); ${outcome.missingPhotoCount} cambio(s) con foto local faltante (si es un ejemplar, edítalo para reemplazar o quitar la foto)."
+                            }
+                            else -> "${outcome.syncedCount} cambio(s) sincronizado(s)."
                         }
                     }
                     is SyncOutcome.RetryLater -> {

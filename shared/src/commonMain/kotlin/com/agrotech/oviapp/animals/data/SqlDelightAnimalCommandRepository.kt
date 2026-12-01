@@ -25,6 +25,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 
 @Serializable
 private data class AnimalCreateSyncPayload(
@@ -260,6 +262,21 @@ class SqlDelightAnimalCommandRepository(
                                 photoSequence = createdMutation.sequence,
                                 id = animalId,
                             )
+                            queries.selectPendingAnimalSyncEventsByAnimalId(
+                                accountId = capturedAccountId,
+                                animalId = animalId,
+                            ).executeAsList()
+                                .filter {
+                                    it.mutation_id != createdMutation.mutationId &&
+                                        it.local_photo_path != resolvedLocalPhotoPath
+                                }
+                                .forEach { pendingRow ->
+                                    queries.updatePendingSyncEventPhotoAndPayload(
+                                        localPhotoPath = resolvedLocalPhotoPath,
+                                        payloadJson = clearCheckpointedS3Keys(pendingRow.payload_json),
+                                        mutationId = pendingRow.mutation_id,
+                                    )
+                                }
                         }
                     }
                 } else {
@@ -349,6 +366,16 @@ class SqlDelightAnimalCommandRepository(
                 AnimalSaveResult.Error(e.message ?: "Error guardando el ejemplar localmente.")
             }
         }
+    }
+
+    private fun clearCheckpointedS3Keys(payloadJson: String): String {
+        val obj = runCatching { json.parseToJsonElement(payloadJson) as? JsonObject }.getOrNull()
+            ?: return payloadJson
+        if ("photoS3Key" !in obj && "s3Key" !in obj) return payloadJson
+        val updated = obj.toMutableMap()
+        if ("photoS3Key" in updated) updated["photoS3Key"] = JsonNull
+        updated.remove("s3Key")
+        return json.encodeToString(JsonObject.serializer(), JsonObject(updated))
     }
 
     override suspend fun getAnimalById(id: String, ranchId: String?): Animal? = withContext(ioDispatcher) {

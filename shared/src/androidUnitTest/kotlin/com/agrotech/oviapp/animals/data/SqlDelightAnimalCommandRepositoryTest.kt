@@ -13,7 +13,26 @@ import com.agrotech.oviapp.domain.model.ParturitionType
 import com.agrotech.oviapp.domain.model.ReproductiveStatus
 import com.agrotech.oviapp.domain.model.Sex
 import com.agrotech.oviapp.domain.model.UuidV7
+import com.agrotech.oviapp.media.KtorMediaUploadApi
+import com.agrotech.oviapp.sync.KtorSyncBatchApi
+import com.agrotech.oviapp.sync.OfflineSyncEngine
+import com.agrotech.oviapp.sync.PendingSyncQueue
+import com.agrotech.oviapp.sync.SyncBatchRequest
+import com.agrotech.oviapp.sync.SyncOutcome
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.respondError
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
+import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -636,5 +655,276 @@ class SqlDelightAnimalCommandRepositoryTest {
         val queue = com.agrotech.oviapp.sync.PendingSyncQueue(database)
         assertEquals(1L, queue.pendingCountForAccount("alice"))
         assertEquals(1L, queue.pendingCountForAccount(" alice "))
+    }
+
+    @Test
+    fun testReplacingPhotoAfterCheckpointedUploadAndBatchFailureUploadsAndRetainsReplacement() = runTest {
+        val initialCreate = AnimalFormState(
+            ranchId = "ranch-default",
+            folioInterno = "REP-01",
+            color = "Blanco",
+            birthDate = "2025-02-01",
+            localPhotoPath = "/app/files/pending_animal_photos/old.jpg",
+            photoModified = true,
+        )
+        val createResult = assertIs<AnimalSaveResult.Success>(repository.saveAnimalOffline(initialCreate))
+
+        val queue = PendingSyncQueue(database)
+        val presignedKeys = mutableListOf<String>()
+        val uploadedPaths = mutableListOf<String>()
+        var batchCalls = 0
+        var lastBatchJson: SyncBatchRequest? = null
+        val json = Json { ignoreUnknownKeys = true }
+
+        val client = HttpClient(MockEngine { request ->
+            when {
+                request.url.encodedPath.endsWith("/api/v1/media/presigned-upload") -> {
+                    val idx = presignedKeys.size + 1
+                    val key = "ranch-default/animals/photo_$idx.jpg"
+                    presignedKeys += key
+                    respond(
+                        content = """{"uploadUrl":"https://s3.us-east-2.amazonaws.com/bucket/$key","s3Key":"$key","expiresInSeconds":300}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                request.url.host.contains("amazonaws.com") -> {
+                    respond(content = "", status = HttpStatusCode.OK)
+                }
+                request.url.encodedPath.endsWith("/api/v1/sync/batch") -> {
+                    batchCalls += 1
+                    if (batchCalls == 1) {
+                        respondError(HttpStatusCode.ServiceUnavailable)
+                    } else {
+                        lastBatchJson = json.decodeFromString<SyncBatchRequest>(
+                            (request.body as TextContent).text,
+                        )
+                        val results = lastBatchJson!!.mutations.joinToString(",") {
+                            """{"mutation_id":"${it.mutationId}","status":"APPLIED"}"""
+                        }
+                        respond(
+                            content = """{"results":[$results]}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                }
+                else -> error("Unexpected request: ${request.url}")
+            }
+        })
+
+        val engine = OfflineSyncEngine(
+            queue = queue,
+            api = KtorSyncBatchApi(client, "https://api.baapp.mx", accessToken = { "tok" }),
+            pendingProvider = { queue.pendingForAccount("vet-test") },
+            mediaUploadApi = KtorMediaUploadApi(client, "https://api.baapp.mx", accessToken = { "tok" }),
+            readPhotoBytes = { path ->
+                uploadedPaths += path
+                byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x00)
+            },
+        )
+
+        // 1. Primera corrida: sube old.jpg, guarda photo_1.jpg en payload_json y falla el lote (503).
+        assertIs<SyncOutcome.RetryLater>(engine.syncPending())
+        assertEquals(listOf("ranch-default/animals/photo_1.jpg"), presignedKeys)
+
+        // 2. El usuario edita el ejemplar y reemplaza la foto por new.jpg antes de reintentar.
+        val replaceForm = initialCreate.copy(
+            id = createResult.animalId,
+            localPhotoPath = "/app/files/pending_animal_photos/new.jpg",
+            photoS3Key = null,
+            photoModified = true,
+        )
+        assertIs<AnimalSaveResult.Success>(repository.saveAnimalOffline(replaceForm))
+
+        // 3. Reintento: debe subir new.jpg (photo_2.jpg), enviarlo en el lote y retenerlo en local_animals.
+        val retryOutcome = engine.syncPending()
+        assertEquals(SyncOutcome.Success(syncedCount = 2, failedCount = 0), retryOutcome)
+        assertEquals(
+            listOf("/app/files/pending_animal_photos/old.jpg", "/app/files/pending_animal_photos/new.jpg"),
+            uploadedPaths,
+        )
+        assertEquals(
+            listOf("ranch-default/animals/photo_2.jpg", "ranch-default/animals/photo_2.jpg"),
+            lastBatchJson!!.mutations.map { it.payload.jsonObject["photoS3Key"]?.jsonPrimitive?.content },
+        )
+        assertEquals(
+            "ranch-default/animals/photo_2.jpg",
+            repository.getAnimalById(createResult.animalId, "ranch-default")?.photoS3Key,
+        )
+    }
+
+    @Test
+    fun testPhotoReplacementDuringInFlightUploadRejectsStaleCheckpointAndUploadsReplacementOnRetry() = runTest {
+        val initialCreate = AnimalFormState(
+            ranchId = "ranch-default",
+            folioInterno = "INFLIGHT-01",
+            color = "Blanco",
+            birthDate = "2025-02-01",
+            localPhotoPath = "/app/files/pending_animal_photos/old.jpg",
+            photoModified = true,
+        )
+        val createResult = assertIs<AnimalSaveResult.Success>(repository.saveAnimalOffline(initialCreate))
+
+        val queue = PendingSyncQueue(database)
+        val presignedKeys = mutableListOf<String>()
+        val uploadedPaths = mutableListOf<String>()
+        var batchCalls = 0
+        var lastBatchJson: SyncBatchRequest? = null
+        var replacedDuringFirstUpload = false
+        val json = Json { ignoreUnknownKeys = true }
+
+        val client = HttpClient(MockEngine { request ->
+            when {
+                request.url.encodedPath.endsWith("/api/v1/media/presigned-upload") -> {
+                    val idx = presignedKeys.size + 1
+                    val key = "ranch-default/animals/photo_$idx.jpg"
+                    presignedKeys += key
+                    respond(
+                        content = """{"uploadUrl":"https://s3.us-east-2.amazonaws.com/bucket/$key","s3Key":"$key","expiresInSeconds":300}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+                request.url.host.contains("amazonaws.com") -> {
+                    if (!replacedDuringFirstUpload) {
+                        replacedDuringFirstUpload = true
+                        val replaceForm = initialCreate.copy(
+                            id = createResult.animalId,
+                            localPhotoPath = "/app/files/pending_animal_photos/new.jpg",
+                            photoS3Key = null,
+                            photoModified = true,
+                        )
+                        assertIs<AnimalSaveResult.Success>(repository.saveAnimalOffline(replaceForm))
+                    }
+                    respond(content = "", status = HttpStatusCode.OK)
+                }
+                request.url.encodedPath.endsWith("/api/v1/sync/batch") -> {
+                    batchCalls += 1
+                    if (batchCalls == 1) {
+                        respondError(HttpStatusCode.ServiceUnavailable)
+                    } else {
+                        lastBatchJson = json.decodeFromString<SyncBatchRequest>(
+                            (request.body as TextContent).text,
+                        )
+                        val results = lastBatchJson!!.mutations.joinToString(",") {
+                            """{"mutation_id":"${it.mutationId}","status":"APPLIED"}"""
+                        }
+                        respond(
+                            content = """{"results":[$results]}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                }
+                else -> error("Unexpected request: ${request.url}")
+            }
+        })
+
+        val engine = OfflineSyncEngine(
+            queue = queue,
+            api = KtorSyncBatchApi(client, "https://api.baapp.mx", accessToken = { "tok" }),
+            pendingProvider = { queue.pendingForAccount("vet-test") },
+            mediaUploadApi = KtorMediaUploadApi(client, "https://api.baapp.mx", accessToken = { "tok" }),
+            readPhotoBytes = { path ->
+                uploadedPaths += path
+                byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x00)
+            },
+        )
+
+        // 1. Primera corrida: old.jpg se reemplaza por new.jpg mientras el PUT está en vuelo.
+        // El checkpoint obsoleto (photo_1.jpg) debe rechazarse sin escribirse sobre la mutación actualizada.
+        assertIs<SyncOutcome.RetryLater>(engine.syncPending())
+        assertEquals(0, batchCalls)
+        val pendingAfterStaleRejection = queue.pendingForAccount("vet-test")
+        assertEquals(2, pendingAfterStaleRejection.size)
+        assertEquals(
+            listOf(
+                "/app/files/pending_animal_photos/new.jpg",
+                "/app/files/pending_animal_photos/new.jpg",
+            ),
+            pendingAfterStaleRejection.map { it.localPhotoPath },
+        )
+        assertEquals(
+            listOf<String?>(null, null),
+            pendingAfterStaleRejection.map {
+                json.parseToJsonElement(it.payloadJson).jsonObject["photoS3Key"]?.jsonPrimitive?.contentOrNull
+            },
+        )
+
+        // 2. Segundo intento: sube new.jpg (photo_2.jpg), hace checkpoint y falla el lote (503).
+        assertIs<SyncOutcome.RetryLater>(engine.syncPending())
+        assertEquals(1, batchCalls)
+
+        // 3. Tercer intento: reutiliza photo_2.jpg, aplica el lote y retiene photo_2.jpg en local_animals.
+        val finalOutcome = engine.syncPending()
+        assertEquals(SyncOutcome.Success(syncedCount = 2, failedCount = 0), finalOutcome)
+        assertEquals(
+            listOf("/app/files/pending_animal_photos/old.jpg", "/app/files/pending_animal_photos/new.jpg"),
+            uploadedPaths,
+        )
+        assertEquals(
+            listOf("ranch-default/animals/photo_2.jpg", "ranch-default/animals/photo_2.jpg"),
+            lastBatchJson!!.mutations.map { it.payload.jsonObject["photoS3Key"]?.jsonPrimitive?.content },
+        )
+        assertEquals(
+            "ranch-default/animals/photo_2.jpg",
+            repository.getAnimalById(createResult.animalId, "ranch-default")?.photoS3Key,
+        )
+    }
+
+    @Test
+    fun testPhotoReplacementDoesNotMutateAnotherAccountsPendingEvents() = runTest {
+        val repoAccountA = SqlDelightAnimalCommandRepository(
+            database = database,
+            sessionStorage = InMemoryTestSessionStorage(
+                AuthSession(
+                    accessToken = "tok-a",
+                    username = "vet-a",
+                    role = "VET_TECHNICIAN",
+                    ranchId = "ranch-default",
+                    sessionId = "s-a",
+                )
+            ),
+        )
+        val repoAccountB = SqlDelightAnimalCommandRepository(
+            database = database,
+            sessionStorage = InMemoryTestSessionStorage(
+                AuthSession(
+                    accessToken = "tok-b",
+                    username = "vet-b",
+                    role = "VET_TECHNICIAN",
+                    ranchId = "ranch-default",
+                    sessionId = "s-b",
+                )
+            ),
+        )
+
+        val formA = AnimalFormState(
+            ranchId = "ranch-default",
+            folioInterno = "ACCT-01",
+            color = "Blanco",
+            birthDate = "2025-02-01",
+            localPhotoPath = "/app/files/pending_animal_photos/account_a.jpg",
+            photoModified = true,
+        )
+        val created = assertIs<AnimalSaveResult.Success>(repoAccountA.saveAnimalOffline(formA))
+
+        val formB = formA.copy(
+            id = created.animalId,
+            localPhotoPath = "/app/files/pending_animal_photos/account_b.jpg",
+            photoModified = true,
+        )
+        assertIs<AnimalSaveResult.Success>(repoAccountB.saveAnimalOffline(formB))
+
+        val queue = PendingSyncQueue(database)
+        assertEquals(
+            listOf("/app/files/pending_animal_photos/account_a.jpg"),
+            queue.pendingForAccount("vet-a").map { it.localPhotoPath },
+        )
+        assertEquals(
+            listOf("/app/files/pending_animal_photos/account_b.jpg"),
+            queue.pendingForAccount("vet-b").map { it.localPhotoPath },
+        )
     }
 }

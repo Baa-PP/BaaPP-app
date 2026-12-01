@@ -273,7 +273,15 @@ class MediaUploadSyncTest {
             accountId = "dueno",
         ) {}
 
-        val client = HttpClient(MockEngine { respondError(HttpStatusCode.Unauthorized) })
+        val presignPaths = mutableListOf<String>()
+        val client = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/api/v1/media/presigned-upload")) {
+                presignPaths += request.url.encodedPath
+                respondError(HttpStatusCode.Unauthorized)
+            } else {
+                error("Unexpected request: ${request.url}")
+            }
+        })
         val engine = OfflineSyncEngine(
             queue = queue,
             api = KtorSyncBatchApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
@@ -283,6 +291,98 @@ class MediaUploadSyncTest {
         )
 
         assertEquals(SyncOutcome.NotAuthenticated, engine.syncPending())
+        assertEquals(listOf("/api/v1/media/presigned-upload"), presignPaths)
+    }
+
+    @Test
+    fun missingLocalPhotoDefersItsMutationAndDependentsWithoutBlockingIndependentMutations() = runTest {
+        val mMissing = queue.writeAndEnqueue(
+            entityType = SyncEntityType.ANIMAL,
+            operation = SyncOperation.CREATE,
+            payloadJson = """{"id":"a-missing","photoS3Key":null}""",
+            localPhotoPath = "/app/files/pending_animal_photos/missing.jpg",
+            accountId = "dueno",
+        ) {
+            insertAnimal("a-missing", "A-MISS", "2026-11-22T15:30:05.000Z")
+        }
+        val mDependent = queue.writeAndEnqueue(
+            entityType = SyncEntityType.WEIGHT_MEASUREMENT,
+            operation = SyncOperation.CREATE,
+            payloadJson = """{"id":"w-dep","animalId":"a-missing"}""",
+            accountId = "dueno",
+        ) {}
+        val mTransitive = queue.writeAndEnqueue(
+            entityType = SyncEntityType.ANIMAL,
+            operation = SyncOperation.UPDATE,
+            payloadJson = """{"id":"w-dep","animalId":"a-transitive"}""",
+            accountId = "dueno",
+        ) {}
+        val mTransitiveChild = queue.writeAndEnqueue(
+            entityType = SyncEntityType.WEIGHT_MEASUREMENT,
+            operation = SyncOperation.CREATE,
+            payloadJson = """{"id":"w-trans","animalId":"a-transitive"}""",
+            accountId = "dueno",
+        ) {}
+        val mIndependent = queue.writeAndEnqueue(
+            entityType = SyncEntityType.ANIMAL,
+            operation = SyncOperation.CREATE,
+            payloadJson = """{"id":"a-ok"}""",
+            accountId = "dueno",
+        ) {
+            insertAnimal("a-ok", "A-OK", "2026-11-22T15:30:06.000Z")
+        }
+
+        var sentBatchIds: List<String> = emptyList()
+        val client = HttpClient(MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/api/v1/sync/batch")) {
+                val batch = json.decodeFromString<SyncBatchRequest>((request.body as TextContent).text)
+                sentBatchIds = batch.mutations.map { it.mutationId }
+                respond(
+                    content = """{"results":[{"mutation_id":"${mIndependent.mutationId}","status":"APPLIED"}]}""",
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                )
+            } else {
+                error("Unexpected request: ${request.url}")
+            }
+        })
+
+        val engine = OfflineSyncEngine(
+            queue = queue,
+            api = KtorSyncBatchApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            pendingProvider = { queue.pendingForAccount("dueno") },
+            mediaUploadApi = KtorMediaUploadApi(client, "https://api.baapp.mx", accessToken = { "jwt-token" }),
+            readPhotoBytes = { null },
+        )
+
+        val outcome = engine.syncPending()
+        assertEquals(SyncOutcome.Success(syncedCount = 1, failedCount = 0, missingPhotoCount = 1), outcome)
+        assertEquals(listOf(mIndependent.mutationId), sentBatchIds)
+        assertEquals(
+            listOf(mMissing.mutationId, mDependent.mutationId, mTransitive.mutationId, mTransitiveChild.mutationId),
+            queue.pendingForAccount("dueno").map { it.mutationId },
+        )
+    }
+
+    @Test
+    fun photoReadIoExceptionReturnsRetryLater() = runTest {
+        queue.writeAndEnqueue(
+            entityType = SyncEntityType.BIRTH_EVENT,
+            operation = SyncOperation.CREATE,
+            payloadJson = """{"id":"b1"}""",
+            localPhotoPath = "/app/files/pending_birth_photos/photo_1.jpg",
+            accountId = "dueno",
+        ) {}
+
+        val engine = OfflineSyncEngine(
+            queue = queue,
+            api = KtorSyncBatchApi(HttpClient(MockEngine { error("No network") }), "https://api.baapp.mx", { "jwt" }),
+            pendingProvider = { queue.pendingForAccount("dueno") },
+            mediaUploadApi = KtorMediaUploadApi(HttpClient(MockEngine { error("No network") }), "https://api.baapp.mx", { "jwt" }),
+            readPhotoBytes = { throw IllegalStateException("I/O error") },
+        )
+
+        assertIs<SyncOutcome.RetryLater>(engine.syncPending())
     }
 
     @Test
