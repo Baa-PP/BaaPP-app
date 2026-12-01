@@ -53,7 +53,16 @@ class IncrementalPullEngine internal constructor(
         val cleanRanchId = ranchId?.trim()?.takeIf { it.isNotEmpty() }
             ?: return@withLock PullOutcome.NoRanchScope
 
-        val currentWatermark = queries.selectSyncWatermark(cleanRanchId).executeAsOneOrNull()
+        val currentWatermark = try {
+            queries.selectSyncWatermark(cleanRanchId).executeAsOneOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return@withLock PullOutcome.RetryLater(
+                reason = e.message ?: "No se pudo leer el cursor de sincronización local.",
+                cause = e,
+            )
+        }
         val fetchedItems = mutableListOf<RemoteAnimalSummaryDto>()
 
         try {
@@ -91,120 +100,141 @@ class IncrementalPullEngine internal constructor(
             return@withLock PullOutcome.NotAuthenticated
         }
 
-        database.transactionWithResult {
-            val pendingAnimalIds = collectPendingAnimalIds()
-            var upserted = 0
-            var skippedPending = 0
-            var minSkippedInstant: Instant? = null
-            var hasUnparseableSkippedTimestamp = false
-            val appliedInstants = mutableListOf<Pair<Instant, String>>()
+        try {
+            database.transactionWithResult {
+                val pendingAnimalIds = collectPendingAnimalIds()
+                var upserted = 0
+                var skippedCount = 0
+                var minSkippedInstant: Instant? = null
+                var hasUnparseableTimestamp = false
+                val checkpointCandidates = mutableListOf<Pair<Instant, String>>()
 
-            for (item in fetchedItems) {
-                if (item.ranchId != cleanRanchId) continue
+                for (item in fetchedItems) {
+                    if (item.ranchId != cleanRanchId) continue
 
-                if (item.id in pendingAnimalIds) {
-                    skippedPending += 1
-                    val ts = parseInstantOrNull(item.updatedAt)
-                    if (ts == null) {
-                        hasUnparseableSkippedTimestamp = true
-                    } else if (minSkippedInstant == null || ts < minSkippedInstant!!) {
-                        minSkippedInstant = ts
-                    }
-                    continue
-                }
-
-                val existing = queries.selectAnimalById(item.id).executeAsOneOrNull()
-                if (existing != null) {
-                    val existingUpdated = parseInstantOrNull(existing.updated_at)
                     val remoteUpdated = parseInstantOrNull(item.updatedAt)
-                    val serverIsOlder = existingUpdated != null && remoteUpdated != null && remoteUpdated < existingUpdated
-                    if (!serverIsOlder) {
-                        queries.updateAnimalFromServerSummary(
-                            ranchId = item.ranchId,
-                            folioInterno = item.folioInterno,
-                            siniigaChip = item.siniigaChip,
-                            registroUno = item.registroUno,
+                    if (remoteUpdated == null) {
+                        hasUnparseableTimestamp = true
+                        continue
+                    }
+
+                    if (item.id in pendingAnimalIds) {
+                        skippedCount += 1
+                        if (minSkippedInstant == null || remoteUpdated < minSkippedInstant!!) {
+                            minSkippedInstant = remoteUpdated
+                        }
+                        continue
+                    }
+
+                    val folioOwner = queries.selectAnimalByFolio(item.ranchId, item.folioInterno)
+                        .executeAsOneOrNull()
+                    if (folioOwner != null && folioOwner.id != item.id) {
+                        // Conflicto de arete/folio con otra fila local: omitimos sin abortar el lote
+                        // y detenemos el avance del cursor antes de este registro.
+                        skippedCount += 1
+                        if (minSkippedInstant == null || remoteUpdated < minSkippedInstant!!) {
+                            minSkippedInstant = remoteUpdated
+                        }
+                        continue
+                    }
+
+                    val existing = queries.selectAnimalById(item.id).executeAsOneOrNull()
+                    if (existing != null) {
+                        val existingUpdated = parseInstantOrNull(existing.updated_at)
+                        val serverIsOlder = existingUpdated != null && remoteUpdated < existingUpdated
+                        if (!serverIsOlder) {
+                            queries.updateAnimalFromServerSummary(
+                                ranchId = item.ranchId,
+                                folioInterno = item.folioInterno,
+                                siniigaChip = item.siniigaChip,
+                                registroUno = item.registroUno,
+                                breed = item.breed,
+                                color = item.color,
+                                sex = item.sex,
+                                birthDate = item.birthDate,
+                                weaningDate = item.weaningDate,
+                                sireId = item.sireId,
+                                damId = item.damId,
+                                entryReason = item.entryReason,
+                                criadorName = item.criador,
+                                photoS3Key = item.photoS3Key ?: existing.photo_s3_key,
+                                mortalityDate = item.mortalityDate,
+                                mortalityCause = item.mortalityCause,
+                                lifeStage = item.lifeStage,
+                                reproductiveStatus = item.reproductiveStatus,
+                                status = item.status,
+                                updatedAt = item.updatedAt,
+                                id = item.id,
+                            )
+                            upserted += 1
+                        }
+                    } else {
+                        queries.insertAnimal(
+                            id = item.id,
+                            ranch_id = item.ranchId,
+                            folio_interno = item.folioInterno,
+                            siniiga_chip = item.siniigaChip,
+                            registro_uno = item.registroUno,
+                            adn = null,
                             breed = item.breed,
                             color = item.color,
                             sex = item.sex,
-                            birthDate = item.birthDate,
-                            weaningDate = item.weaningDate,
-                            sireId = item.sireId,
-                            damId = item.damId,
-                            entryReason = item.entryReason,
-                            criadorName = item.criador,
-                            photoS3Key = item.photoS3Key ?: existing.photo_s3_key,
-                            mortalityDate = item.mortalityDate,
-                            mortalityCause = item.mortalityCause,
-                            lifeStage = item.lifeStage,
-                            reproductiveStatus = item.reproductiveStatus,
+                            birth_date = item.birthDate,
+                            weaning_date = item.weaningDate,
+                            parturition_type = "SIMPLE",
+                            conception_method = "MN",
+                            sire_id = item.sireId,
+                            dam_id = item.damId,
+                            external_sire_folio = null,
+                            external_dam_folio = null,
+                            entry_reason = item.entryReason,
+                            criador_name = item.criador,
+                            photo_s3_key = item.photoS3Key,
+                            birth_event_id = null,
+                            mortality_date = item.mortalityDate,
+                            mortality_cause = item.mortalityCause,
+                            life_stage = item.lifeStage,
+                            reproductive_status = item.reproductiveStatus,
                             status = item.status,
-                            updatedAt = item.updatedAt,
-                            id = item.id,
+                            updated_at = item.updatedAt,
                         )
+                        upserted += 1
                     }
+                    checkpointCandidates += remoteUpdated to item.updatedAt
+                }
+
+                // Solo avanzamos el cursor hasta antes del cambio omitido más antiguo y nunca si hubo timestamps inválidos.
+                val currentWatermarkInstant = currentWatermark?.let(::parseInstantOrNull)
+                val safeNewWatermark = if (hasUnparseableTimestamp) {
+                    null
                 } else {
-                    queries.insertAnimal(
-                        id = item.id,
-                        ranch_id = item.ranchId,
-                        folio_interno = item.folioInterno,
-                        siniiga_chip = item.siniigaChip,
-                        registro_uno = item.registroUno,
-                        adn = null,
-                        breed = item.breed,
-                        color = item.color,
-                        sex = item.sex,
-                        birth_date = item.birthDate,
-                        weaning_date = item.weaningDate,
-                        parturition_type = "SIMPLE",
-                        conception_method = "MN",
-                        sire_id = item.sireId,
-                        dam_id = item.damId,
-                        external_sire_folio = null,
-                        external_dam_folio = null,
-                        entry_reason = item.entryReason,
-                        criador_name = item.criador,
-                        photo_s3_key = item.photoS3Key,
-                        birth_event_id = null,
-                        mortality_date = item.mortalityDate,
-                        mortality_cause = item.mortalityCause,
-                        life_stage = item.lifeStage,
-                        reproductive_status = item.reproductiveStatus,
-                        status = item.status,
-                        updated_at = item.updatedAt,
+                    checkpointCandidates
+                        .filter { (ts, _) -> minSkippedInstant == null || ts < minSkippedInstant!! }
+                        .maxByOrNull { (ts, _) -> ts }
+                        ?.takeIf { (ts, _) -> currentWatermarkInstant == null || ts > currentWatermarkInstant }
+                        ?.second
+                }
+
+                if (safeNewWatermark != null) {
+                    queries.upsertSyncWatermark(
+                        ranchId = cleanRanchId,
+                        lastPulledUpdatedAt = safeNewWatermark,
                     )
                 }
-                upserted += 1
-                parseInstantOrNull(item.updatedAt)?.let { ts ->
-                    appliedInstants += ts to item.updatedAt
+
+                if (upserted == 0 && skippedCount == 0) {
+                    PullOutcome.NothingNew
+                } else {
+                    PullOutcome.Success(upsertedCount = upserted, skippedPendingCount = skippedCount)
                 }
             }
-
-            // Solo avanzamos el cursor hasta antes del cambio omitido más antiguo (si hubo mutaciones pendientes),
-            // así cuando esa mutación termine de subirse, el próximo pull volverá a traer la versión del servidor.
-            val currentWatermarkInstant = currentWatermark?.let(::parseInstantOrNull)
-            val safeNewWatermark = if (hasUnparseableSkippedTimestamp) {
-                null
-            } else {
-                appliedInstants
-                    .filter { (ts, _) -> minSkippedInstant == null || ts < minSkippedInstant!! }
-                    .maxByOrNull { (ts, _) -> ts }
-                    ?.takeIf { (ts, _) -> currentWatermarkInstant == null || ts > currentWatermarkInstant }
-                    ?.second
-            }
-
-            if (safeNewWatermark != null) {
-                queries.upsertSyncWatermark(
-                    ranchId = cleanRanchId,
-                    lastPulledUpdatedAt = safeNewWatermark,
-                )
-            }
-
-            if (upserted == 0 && skippedPending == 0) {
-                PullOutcome.NothingNew
-            } else {
-                PullOutcome.Success(upsertedCount = upserted, skippedPendingCount = skippedPending)
-            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PullOutcome.RetryLater(
+                reason = e.message ?: "Error al guardar los cambios descargados en SQLite.",
+                cause = e,
+            )
         }
     }
 

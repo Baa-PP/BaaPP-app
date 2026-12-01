@@ -8,6 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -17,7 +18,11 @@ import kotlinx.serialization.json.jsonPrimitive
 sealed interface SyncOutcome {
     data object NothingToSync : SyncOutcome
     data object NotAuthenticated : SyncOutcome
-    data class Success(val syncedCount: Int, val failedCount: Int = 0) : SyncOutcome
+    data class Success(
+        val syncedCount: Int,
+        val failedCount: Int = 0,
+        val missingPhotoCount: Int = 0,
+    ) : SyncOutcome
     data class RetryLater(val reason: String, val cause: Throwable? = null) : SyncOutcome
 }
 
@@ -75,6 +80,8 @@ class OfflineSyncEngine internal constructor(
 
             var totalSynced = 0
             var totalFailed = 0
+            var missingPhotoCount = 0
+            val deferredEntityIds = mutableSetOf<String>()
             val uploadedKeysByPath = mutableMapOf<String, String>()
             for (mutation in pending) {
                 val path = mutation.localPhotoPath?.takeIf { it.isNotBlank() } ?: continue
@@ -86,19 +93,36 @@ class OfflineSyncEngine internal constructor(
 
             for (chunk in pending.chunked(batchSize)) {
                 val dtoList = ArrayList<SyncBatchMutationDto>(chunk.size)
+                val sentMutations = ArrayList<PendingMutation>(chunk.size)
                 for (mutation in chunk) {
                     var payloadElement = parsePayload(mutation.payloadJson)
+                    val entityIds = extractEntityIds(payloadElement)
+                    if (entityIds.any { it in deferredEntityIds }) {
+                        continue
+                    }
+
                     val photoPath = mutation.localPhotoPath?.takeIf { it.isNotBlank() }
                     if (photoPath != null && mediaUploadApi != null && !hasUploadedS3Key(payloadElement)) {
                         val cachedKey = uploadedKeysByPath[photoPath]
                         val s3Key = if (cachedKey != null) {
                             cachedKey
                         } else {
-                            val photoBytes = readPhotoBytes(photoPath)
-                            if (photoBytes == null || photoBytes.isEmpty()) {
+                            val photoBytes = try {
+                                readPhotoBytes(photoPath)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
                                 return@withLock SyncOutcome.RetryLater(
-                                    reason = "No se pudo leer la fotografía local para subirla.",
+                                    reason = e.message ?: "Error al leer la fotografía local.",
+                                    cause = e,
                                 )
+                            }
+                            if (photoBytes == null || photoBytes.isEmpty()) {
+                                // Diferimos esta mutación y sus dependientes sin bloquear mutaciones
+                                // independientes ni el pull incremental.
+                                missingPhotoCount += 1
+                                deferredEntityIds += entityIds
+                                continue
                             }
                             val contentType = detectContentType(photoPath, photoBytes)
                             val category = categoryFor(mutation.entityType)
@@ -128,12 +152,22 @@ class OfflineSyncEngine internal constructor(
                             }
                         }
                         payloadElement = attachS3Key(payloadElement, mutation.entityType, s3Key)
-                        queue.updatePayloadJson(
-                            mutationId = mutation.mutationId,
-                            payloadJson = json.encodeToString(JsonElement.serializer(), payloadElement),
-                        )
+                        try {
+                            queue.updatePayloadJson(
+                                mutationId = mutation.mutationId,
+                                payloadJson = json.encodeToString(JsonElement.serializer(), payloadElement),
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            return@withLock SyncOutcome.RetryLater(
+                                reason = e.message ?: "No se pudo guardar el s3Key en la cola local.",
+                                cause = e,
+                            )
+                        }
                     }
 
+                    sentMutations += mutation
                     dtoList += SyncBatchMutationDto(
                         mutationId = mutation.mutationId,
                         entityType = mutation.entityType.name,
@@ -143,7 +177,11 @@ class OfflineSyncEngine internal constructor(
                     )
                 }
 
-                val sentIds = chunk.mapTo(mutableSetOf()) { it.mutationId }
+                if (dtoList.isEmpty()) {
+                    continue
+                }
+
+                val sentIds = sentMutations.mapTo(mutableSetOf()) { it.mutationId }
 
                 val response = try {
                     api.sendBatch(SyncBatchRequest(mutations = dtoList))
@@ -161,8 +199,8 @@ class OfflineSyncEngine internal constructor(
                 val syncedIds = response.resolvedSyncedIds(sentIds)
                 if (syncedIds.isNotEmpty()) {
                     val animalPhotoUpdates = mutableListOf<Triple<String, String, Long>>()
-                    for (idx in chunk.indices) {
-                        val mutation = chunk[idx]
+                    for (idx in sentMutations.indices) {
+                        val mutation = sentMutations[idx]
                         if (mutation.mutationId !in syncedIds) continue
                         extractAnimalPhotoUpdate(mutation, dtoList[idx].payload)?.let {
                             animalPhotoUpdates += it
@@ -185,7 +223,7 @@ class OfflineSyncEngine internal constructor(
 
                     totalSynced += syncedIds.size
                     onPhotoSynced?.let { cleanup ->
-                        for (mutation in chunk) {
+                        for (mutation in sentMutations) {
                             if (mutation.mutationId in syncedIds) {
                                 mutation.localPhotoPath?.takeIf { it.isNotBlank() }?.let { path ->
                                     runCatching { cleanup(path) }
@@ -207,8 +245,26 @@ class OfflineSyncEngine internal constructor(
                 }
             }
 
-            SyncOutcome.Success(syncedCount = totalSynced, failedCount = totalFailed)
+            SyncOutcome.Success(
+                syncedCount = totalSynced,
+                failedCount = totalFailed,
+                missingPhotoCount = missingPhotoCount,
+            )
         }
+
+    private fun extractEntityIds(payload: JsonElement): Set<String> {
+        val obj = payload as? JsonObject ?: return emptySet()
+        val ids = mutableSetOf<String>()
+        obj["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { ids += it }
+        obj["animalId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { ids += it }
+        obj["damId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { ids += it }
+        val lambs = obj["lambs"] as? JsonArray
+        lambs?.forEach { elem ->
+            val lambObj = elem as? JsonObject ?: return@forEach
+            lambObj["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { ids += it }
+        }
+        return ids
+    }
 
     private fun extractAnimalPhotoUpdate(
         mutation: PendingMutation,

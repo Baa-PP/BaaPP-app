@@ -293,11 +293,131 @@ class IncrementalPullEngineTest {
             database = database,
             api = KtorSyncPullApi(client, "https://api.baapp.mx", accessToken = { "jwt" }),
         )
-        engine.pullIncremental("r1")
+        val outcome = engine.pullIncremental("r1")
 
+        assertEquals(PullOutcome.NothingNew, outcome)
         val row = database.oviAppDatabaseQueries.selectAnimalById("a-fresh").executeAsOne()
         assertEquals("OV-NEW", row.folio_interno)
         assertEquals("r1/animals/new.jpg", row.photo_s3_key)
+        assertEquals(
+            "2026-11-30T10:00:00Z",
+            database.oviAppDatabaseQueries.selectSyncWatermark("r1").executeAsOne(),
+        )
+    }
+
+    @Test
+    fun folioConflictWithAnotherLocalRowSkipsConflictingItemWithoutRollingBackPull() = runTest {
+        insertAnimal("local-owner", "OV-SHARED", "2026-11-29T09:00:00Z")
+
+        val client = HttpClient(MockEngine {
+            respond(
+                content = """
+                    {
+                      "items": [
+                        {
+                          "id": "a-before",
+                          "ranchId": "r1",
+                          "folioInterno": "OV-OK",
+                          "sex": "FEMALE",
+                          "lifeStage": "ADULT",
+                          "reproductiveStatus": "EMPTY",
+                          "breed": "DORPER",
+                          "color": "Blanco",
+                          "birthDate": "2024-01-01",
+                          "status": "ACTIVE",
+                          "updatedAt": "2026-11-30T08:00:00Z"
+                        },
+                        {
+                          "id": "remote-conflict",
+                          "ranchId": "r1",
+                          "folioInterno": "OV-SHARED",
+                          "sex": "FEMALE",
+                          "lifeStage": "ADULT",
+                          "reproductiveStatus": "EMPTY",
+                          "breed": "DORPER",
+                          "color": "Blanco",
+                          "birthDate": "2024-01-01",
+                          "status": "ACTIVE",
+                          "updatedAt": "2026-11-30T09:00:00Z"
+                        }
+                      ],
+                      "page": 0,
+                      "size": 50,
+                      "totalElements": 2,
+                      "totalPages": 1
+                    }
+                """.trimIndent(),
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        })
+
+        val engine = IncrementalPullEngine(
+            database = database,
+            api = KtorSyncPullApi(client, "https://api.baapp.mx", accessToken = { "jwt" }),
+        )
+        val outcome = engine.pullIncremental("r1")
+
+        assertEquals(PullOutcome.Success(upsertedCount = 1, skippedPendingCount = 1), outcome)
+        assertEquals("OV-OK", database.oviAppDatabaseQueries.selectAnimalById("a-before").executeAsOne().folio_interno)
+        assertNull(database.oviAppDatabaseQueries.selectAnimalById("remote-conflict").executeAsOneOrNull())
+        assertEquals("2026-11-30T08:00:00Z", database.oviAppDatabaseQueries.selectSyncWatermark("r1").executeAsOne())
+    }
+
+    @Test
+    fun unparseableUpdatedAtSkipsRowAndHoldsWatermark() = runTest {
+        val client = HttpClient(MockEngine {
+            respond(
+                content = """
+                    {
+                      "items": [
+                        {
+                          "id": "a-valid",
+                          "ranchId": "r1",
+                          "folioInterno": "OV-VALID",
+                          "sex": "FEMALE",
+                          "lifeStage": "ADULT",
+                          "reproductiveStatus": "EMPTY",
+                          "breed": "DORPER",
+                          "color": "Blanco",
+                          "birthDate": "2024-01-01",
+                          "status": "ACTIVE",
+                          "updatedAt": "2026-11-30T08:00:00Z"
+                        },
+                        {
+                          "id": "a-bad-ts",
+                          "ranchId": "r1",
+                          "folioInterno": "OV-BAD",
+                          "sex": "FEMALE",
+                          "lifeStage": "ADULT",
+                          "reproductiveStatus": "EMPTY",
+                          "breed": "DORPER",
+                          "color": "Blanco",
+                          "birthDate": "2024-01-01",
+                          "status": "ACTIVE",
+                          "updatedAt": "not-an-instant"
+                        }
+                      ],
+                      "page": 0,
+                      "size": 50,
+                      "totalElements": 2,
+                      "totalPages": 1
+                    }
+                """.trimIndent(),
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        })
+
+        val engine = IncrementalPullEngine(
+            database = database,
+            api = KtorSyncPullApi(client, "https://api.baapp.mx", accessToken = { "jwt" }),
+        )
+        val outcome = engine.pullIncremental("r1")
+
+        assertEquals(PullOutcome.Success(upsertedCount = 1, skippedPendingCount = 0), outcome)
+        assertNull(database.oviAppDatabaseQueries.selectAnimalById("a-bad-ts").executeAsOneOrNull())
+        assertNull(database.oviAppDatabaseQueries.selectSyncWatermark("r1").executeAsOneOrNull())
     }
 
     @Test
