@@ -2,6 +2,9 @@ package com.agrotech.oviapp.sync
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.agrotech.oviapp.db.OviAppDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -227,6 +230,28 @@ class PendingSyncQueueTest {
         assertEquals(2L, queue.pendingCountForAccount("alice"))
         assertTrue(queue.pendingForAccount("   ").isEmpty())
         assertEquals(0L, queue.pendingCountForAccount("   "))
+    }
+
+    @Test
+    fun observePendingCountForAccountEmitsOnEnqueueAndSync() = runTest {
+        val aliceQueue = PendingSyncQueue(database, nowMillis = { nowMillis }, currentAccountId = { "alice" })
+        val bobQueue = PendingSyncQueue(database, nowMillis = { nowMillis + 1 }, currentAccountId = { "bob" })
+
+        val flow = aliceQueue.observePendingCountForAccount(" alice ", dispatcher = Dispatchers.Unconfined)
+        assertEquals(0L, flow.first())
+
+        val m1 = aliceQueue.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.CREATE, "{}") {}
+        bobQueue.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.CREATE, "{}") {}
+        assertEquals(1L, flow.first())
+
+        val m2 = aliceQueue.writeAndEnqueue(SyncEntityType.WEIGHT_MEASUREMENT, SyncOperation.CREATE, "{}") {}
+        assertEquals(2L, flow.first())
+
+        aliceQueue.markSynced(listOf(m1.mutationId))
+        assertEquals(1L, flow.first())
+
+        aliceQueue.markSynced(listOf(m2.mutationId))
+        assertEquals(0L, flow.first())
     }
 
     private fun insertWeight(id: String) {

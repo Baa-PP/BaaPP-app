@@ -75,32 +75,45 @@ internal fun MainApp(viewModel: MainAppViewModel) {
             }
         }
         is InitialState.Ready -> {
-            AppNavigation(
-                authRepository = state.dependencies.authRepository,
-                inventoryRepository = state.dependencies.inventoryRepository,
-                commandRepository = state.dependencies.commandRepository,
-                birthEventRepository = state.dependencies.birthEventRepository,
-                ranchSummary = state.dependencies.ranchSummary,
-                session = viewModel.currentSession,
-                onSessionChange = { viewModel.updateSession(it) },
-                animalSaveState = viewModel.animalSaveState,
-                onSaveAnimal = { draftKey, form -> viewModel.saveAnimal(draftKey, form) },
-                onResetAnimalSaveState = { viewModel.resetAnimalSaveState() },
-                birthSaveState = viewModel.birthSaveState,
-                onSaveBirthEvent = { key, draft, today -> viewModel.saveBirthEvent(key, draft, today) },
-                onResetBirthSaveState = { viewModel.resetBirthSaveState() },
-                weaningAlert = viewModel.pendingWeaningAlert,
-                onWeaningAlertHandled = { viewModel.weaningAlertHandled() },
-                pendingSyncCount = viewModel.pendingSyncCount,
-                unownedPendingSyncCount = viewModel.unownedPendingSyncCount,
-                isSyncing = viewModel.isSyncing,
-                syncFeedback = viewModel.syncFeedback,
-                onSyncFeedbackShown = { viewModel.clearSyncFeedback() },
-                onSyncNowClick = { viewModel.syncNow() },
-                onClaimUnownedPendingClick = { viewModel.claimUnownedPendingMutations() },
-                isLoggingOut = viewModel.isLoggingOut,
-                onLogoutClick = { viewModel.logout() }
-            )
+            Column(modifier = Modifier.fillMaxSize()) {
+                SyncStatusBanner(
+                    isOnline = viewModel.isOnline,
+                    pendingCount = if (viewModel.currentSession != null) viewModel.pendingSyncCount else 0L,
+                    isSyncing = viewModel.isSyncing,
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    AppNavigation(
+                        authRepository = state.dependencies.authRepository,
+                        inventoryRepository = state.dependencies.inventoryRepository,
+                        commandRepository = state.dependencies.commandRepository,
+                        birthEventRepository = state.dependencies.birthEventRepository,
+                        ranchSummary = state.dependencies.ranchSummary,
+                        session = viewModel.currentSession,
+                        onSessionChange = { viewModel.updateSession(it) },
+                        animalSaveState = viewModel.animalSaveState,
+                        onSaveAnimal = { draftKey, form -> viewModel.saveAnimal(draftKey, form) },
+                        onResetAnimalSaveState = { viewModel.resetAnimalSaveState() },
+                        birthSaveState = viewModel.birthSaveState,
+                        onSaveBirthEvent = { key, draft, today -> viewModel.saveBirthEvent(key, draft, today) },
+                        onResetBirthSaveState = { viewModel.resetBirthSaveState() },
+                        weaningAlert = viewModel.pendingWeaningAlert,
+                        onWeaningAlertHandled = { viewModel.weaningAlertHandled() },
+                        pendingSyncCount = viewModel.pendingSyncCount,
+                        unownedPendingSyncCount = viewModel.unownedPendingSyncCount,
+                        isSyncing = viewModel.isSyncing,
+                        syncFeedback = viewModel.syncFeedback,
+                        onSyncFeedbackShown = { viewModel.clearSyncFeedback() },
+                        onSyncNowClick = { viewModel.syncNow() },
+                        onClaimUnownedPendingClick = { viewModel.claimUnownedPendingMutations() },
+                        isLoggingOut = viewModel.isLoggingOut,
+                        onLogoutClick = { viewModel.logout() }
+                    )
+                }
+            }
         }
         is InitialState.Error -> {
             Box(

@@ -37,6 +37,8 @@ import com.agrotech.oviapp.sync.SyncOutcome
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -159,6 +161,16 @@ class AppContainer internal constructor(
     fun pendingSyncCounts(accountId: String?): Pair<Long, Long> {
         val queue = PendingSyncQueue(database())
         return queue.pendingCountForAccount(accountId) to queue.unownedPendingCount()
+    }
+
+    fun observePendingSyncCounts(accountId: String?): Flow<Pair<Long, Long>> {
+        val queue = PendingSyncQueue(database())
+        return combine(
+            queue.observePendingCountForAccount(accountId, ioDispatcher),
+            queue.observeUnownedPendingCount(ioDispatcher),
+        ) { accountCount, unownedCount ->
+            accountCount to unownedCount
+        }
     }
 
     suspend fun syncNow(): SyncOutcome = syncGate.withLock {
