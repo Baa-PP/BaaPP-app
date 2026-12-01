@@ -1,6 +1,9 @@
 package com.agrotech.oviapp.sync
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.agrotech.oviapp.auth.data.TokenRefreshInterceptor
+import com.agrotech.oviapp.auth.domain.AuthSession
+import com.agrotech.oviapp.auth.domain.SessionStorage
 import com.agrotech.oviapp.db.OviAppDatabase
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -32,7 +35,7 @@ class OfflineSyncEngineTest {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OviAppDatabase.Schema.create(driver)
         database = OviAppDatabase(driver)
-        queue = PendingSyncQueue(database, nowMillis = { nowMillis })
+        queue = PendingSyncQueue(database, nowMillis = { nowMillis }, currentAccountId = { "test-account" })
     }
 
     @Test
@@ -182,7 +185,7 @@ class OfflineSyncEngineTest {
     fun pendingForAccountExcludesNullOwnerAndOtherAccounts() {
         val qAlice = PendingSyncQueue(database, nowMillis = { nowMillis }, currentAccountId = { "alice" })
         val qBob = PendingSyncQueue(database, nowMillis = { nowMillis }, currentAccountId = { "bob" })
-        val qAnon = PendingSyncQueue(database, nowMillis = { nowMillis }, currentAccountId = { null })
+        val qAnon = PendingSyncQueue(database, nowMillis = { nowMillis }, currentAccountId = { null }, allowUnownedWrites = true)
 
         val a1 = qAlice.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.CREATE, "{}") {}
         qBob.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.CREATE, "{}") {}
@@ -233,5 +236,104 @@ class OfflineSyncEngineTest {
 
         assertEquals(SyncOutcome.NotAuthenticated, outcome)
         assertEquals(1, callCount, "No debe enviar el segundo lote tras cambiar de cuenta")
+    }
+
+    @Test
+    fun sendsBearerTokenAndActiveRanchHeaderAtomicallyFromAuthSnapshot() = runTest {
+        val qAlice = PendingSyncQueue(database, nowMillis = { nowMillis }, currentAccountId = { "alice" })
+        val m1 = qAlice.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.CREATE, """{"id":"a1"}""") {}
+
+        val sessionStorage = object : SessionStorage {
+            private var session: AuthSession? = AuthSession(
+                accessToken = "alice-jwt",
+                refreshToken = "alice-refresh",
+                username = "alice",
+                role = "OWNER",
+                ranchId = "ranch-alice",
+                sessionId = "sess-alice",
+            )
+            override fun saveSession(session: AuthSession) { this.session = session }
+            override fun getSession(): AuthSession? = session
+            override fun clearSession() { session = null }
+            override fun hasSession(): Boolean = session != null
+            override fun updateSessionIfMatches(
+                expectedSessionId: String,
+                expectedRefreshToken: String?,
+                expectedAccessToken: String?,
+                transform: (AuthSession) -> AuthSession,
+            ): Boolean = false
+            override fun clearSessionIfMatches(
+                expectedSessionId: String,
+                expectedRefreshToken: String?,
+                expectedAccessToken: String?,
+            ): Boolean = false
+        }
+
+        var observedAuth: String? = null
+        var observedRanch: String? = null
+        val client = HttpClient(MockEngine { request ->
+            observedAuth = request.headers[HttpHeaders.Authorization]
+            observedRanch = request.headers[TokenRefreshInterceptor.HEADER_ACTIVE_RANCH_ID]
+            respond(
+                content = """{"results":[{"mutation_id":"${m1.mutationId}","status":"APPLIED"}]}""",
+                status = HttpStatusCode.OK,
+                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+            )
+        })
+        TokenRefreshInterceptor(
+            sessionStorage = sessionStorage,
+            baseUrl = "https://api.baapp.mx/api/v1",
+            refreshClient = HttpClient(MockEngine { respond("", HttpStatusCode.OK) }),
+        ).attachTo(client)
+
+        val api = KtorSyncBatchApi.withAuth(
+            httpClient = client,
+            baseUrl = "https://api.baapp.mx/api/v1",
+        ) {
+            val snapshot = sessionStorage.getSession()
+            // Simula cambio concurrente de sesión justo después de tomar el snapshot:
+            // el lote debe seguir usando token+rancho coherentes de `snapshot`.
+            sessionStorage.saveSession(
+                AuthSession(
+                    accessToken = "bob-jwt",
+                    username = "bob",
+                    role = "OWNER",
+                    ranchId = "ranch-bob",
+                    sessionId = "sess-bob",
+                )
+            )
+            snapshot?.let { SyncBatchAuth(accessToken = it.accessToken, ranchId = it.ranchId) }
+        }
+
+        val engine = OfflineSyncEngine(queue = queue, api = api, pendingProvider = { queue.pendingForAccount("alice") })
+        val outcome = engine.syncPending()
+
+        assertEquals(SyncOutcome.Success(syncedCount = 1, failedCount = 0), outcome)
+        assertEquals("Bearer alice-jwt", observedAuth)
+        assertEquals("ranch-alice", observedRanch)
+    }
+
+    @Test
+    fun http401And403MapToNotAuthenticatedWithoutRetryingIndefinitely() = runTest {
+        queue.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.CREATE, """{"id":"a1"}""") {}
+        queue.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.CREATE, """{"id":"a2"}""") {}
+
+        for (status in listOf(HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden)) {
+            var calls = 0
+            val api = KtorSyncBatchApi.withAuth(
+                httpClient = HttpClient(MockEngine {
+                    calls += 1
+                    respondError(status)
+                }),
+                baseUrl = "https://api.baapp.mx/api/v1",
+            ) { SyncBatchAuth(accessToken = "jwt-token", ranchId = "ranch-1") }
+
+            val engine = OfflineSyncEngine(queue = queue, api = api, batchSize = 1)
+            val outcome = engine.syncPending()
+
+            assertEquals(SyncOutcome.NotAuthenticated, outcome)
+            assertEquals(1, calls, "HTTP ${status.value} must abort immediately and stop WorkManager retries")
+            assertEquals(2L, queue.pendingCount())
+        }
     }
 }

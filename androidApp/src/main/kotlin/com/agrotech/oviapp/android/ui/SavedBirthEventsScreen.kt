@@ -45,11 +45,6 @@ import com.agrotech.oviapp.births.domain.model.SavedBirthEvent
 import com.agrotech.oviapp.births.domain.repository.BirthEventRepository
 import kotlinx.coroutines.CancellationException
 
-private val SavedBirthPrimaryGreen = Color(FieldPalette.PASTURE)
-private val SavedBirthSoftGreen = Color(0xFFE8F5E9)
-private val SavedBirthWarningBg = Color(0xFFFFF8E1)
-private val SavedBirthWarningText = Color(0xFF6D4C00)
-
 /**
  * Read-only view of saved birth events (APP-13 / RF-AND-04).
  *
@@ -91,12 +86,12 @@ fun SavedBirthEventsScreen(
                 title = { Text("Nacimientos Guardados", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     TextButton(onClick = onNavigateBack) {
-                        Text("← Volver", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("← Volver", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = SavedBirthPrimaryGreen,
-                    titleContentColor = Color.White
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimary
                 )
             )
         },
@@ -112,13 +107,13 @@ fun SavedBirthEventsScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(SavedBirthWarningBg, RoundedCornerShape(10.dp))
+                        .background(Color(FieldPalette.WARNING_CONTAINER), RoundedCornerShape(10.dp))
                         .padding(12.dp)
                 ) {
                     Text(
                         text = BirthImmutabilityPolicy.AUDITED_CORRECTION_NOTICE,
                         style = MaterialTheme.typography.bodySmall.copy(
-                            color = SavedBirthWarningText,
+                            color = Color(FieldPalette.WARNING_INK),
                             fontWeight = FontWeight.Medium
                         )
                     )
@@ -207,13 +202,13 @@ private fun SavedBirthEventCard(birth: SavedBirthEvent) {
                 )
                 Box(
                     modifier = Modifier
-                        .background(SavedBirthSoftGreen, RoundedCornerShape(6.dp))
+                        .background(Color(FieldPalette.SOFT_PASTURE), RoundedCornerShape(6.dp))
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
                         text = birth.parturitionType,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            color = SavedBirthPrimaryGreen,
+                            color = Color(FieldPalette.PASTURE),
                             fontWeight = FontWeight.Bold
                         )
                     )

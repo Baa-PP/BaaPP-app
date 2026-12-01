@@ -21,6 +21,7 @@ import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 
 class KtorDeviceTokenApiTest {
 
@@ -104,6 +105,54 @@ class KtorDeviceTokenApiTest {
         assertEquals(listOf(expectedEndpoint, expectedEndpoint), seenUrls)
         assertEquals(listOf<String?>("Bearer expired-jwt", "Bearer fresh-jwt"), seenAuth)
         assertEquals("fresh-jwt", storage.getSession()?.accessToken)
+    }
+
+    @Test
+    fun registerForAccountRejectsUnboundAccessTokenProvider() = runTest {
+        var sentCount = 0
+        val api = KtorDeviceTokenApi(
+            httpClient = HttpClient(MockEngine {
+                sentCount++
+                respond("", HttpStatusCode.NoContent)
+            }),
+            baseUrl = "https://api.baapp.mx",
+            accessToken = { "bob-jwt" },
+        )
+
+        assertFailsWith<UnsupportedOperationException> {
+            api.registerForAccount(DeviceTokenRequest("fcm-1"), expectedAccountId = "alice")
+        }
+        assertEquals(0, sentCount)
+    }
+
+    @Test
+    fun registerForAccountSendsOnlyWhenAccountBoundProviderMatches() = runTest {
+        val seenAuth = mutableListOf<String?>()
+        var currentSession = AuthSession(
+            accessToken = "alice-jwt",
+            username = "alice",
+            role = "OWNER",
+            ranchId = "r1",
+            sessionId = "s-alice",
+        )
+        val api = KtorDeviceTokenApi(
+            httpClient = HttpClient(MockEngine { request ->
+                seenAuth += request.headers[HttpHeaders.Authorization]
+                respond("", HttpStatusCode.NoContent)
+            }),
+            baseUrl = "https://api.baapp.mx",
+            accessToken = { null },
+            accessTokenForAccount = { expected ->
+                currentSession.takeIf { it.username == expected }?.accessToken
+            },
+        )
+
+        assertEquals("alice", api.registerForAccount(DeviceTokenRequest("fcm-1"), " alice "))
+        assertEquals(listOf<String?>("Bearer alice-jwt"), seenAuth)
+
+        currentSession = currentSession.copy(username = "bob", accessToken = "bob-jwt")
+        assertNull(api.registerForAccount(DeviceTokenRequest("fcm-1"), "alice"))
+        assertEquals(1, seenAuth.size)
     }
 
     private class FakeSessionStorage(private var session: AuthSession?) : SessionStorage {

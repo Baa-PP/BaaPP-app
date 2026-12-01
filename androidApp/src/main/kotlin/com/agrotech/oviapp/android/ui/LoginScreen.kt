@@ -46,11 +46,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-
-private val BaappPrimaryGreen = Color(0xFF1B5E20)
-private val BaappLightBackground = Color(0xFFF4F7F4)
-private val BaappErrorRed = Color(0xFFB71C1C)
-private val BaappCardBackground = Color(0xFFFFFFFF)
+import com.agrotech.oviapp.android.ui.theme.FieldPalette
 
 @Composable
 fun LoginScreen(
@@ -69,7 +65,7 @@ fun LoginScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(BaappLightBackground)
+            .background(MaterialTheme.colorScheme.background)
             .padding(16.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -86,19 +82,19 @@ fun LoginScreen(
                 style = MaterialTheme.typography.headlineLarge.copy(
                     fontWeight = FontWeight.Bold,
                     fontSize = 36.sp,
-                    color = BaappPrimaryGreen
+                    color = MaterialTheme.colorScheme.primary
                 )
             )
             Text(
                 text = "OviApp — Gestión Ovina en Corral",
                 style = MaterialTheme.typography.titleMedium.copy(
-                    color = Color(0xFF33691E),
+                    color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Medium
                 )
             )
             Text(
                 text = "Captura Offline-First · AgroTech TECOWEEK",
-                style = MaterialTheme.typography.bodySmall.copy(color = Color.Gray),
+                style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
                 modifier = Modifier.padding(top = 4.dp, bottom = 24.dp)
             )
 
@@ -106,7 +102,7 @@ fun LoginScreen(
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = BaappCardBackground),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
             ) {
                 Column(
@@ -118,12 +114,12 @@ fun LoginScreen(
                         text = "Iniciar Sesión",
                         style = MaterialTheme.typography.titleLarge.copy(
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF1C1B1F)
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     )
                     Text(
                         text = "Ingresa con tu cuenta de productor o encargado de rancho.",
-                        style = MaterialTheme.typography.bodyMedium.copy(color = Color(0xFF49454F)),
+                        style = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurfaceVariant),
                         modifier = Modifier.padding(top = 4.dp, bottom = 20.dp)
                     )
 
@@ -134,12 +130,12 @@ fun LoginScreen(
                                 .fillMaxWidth()
                                 .padding(bottom = 16.dp),
                             shape = RoundedCornerShape(8.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFEBEE))
+                            colors = CardDefaults.cardColors(containerColor = Color(FieldPalette.ALERT_CONTAINER))
                         ) {
                             Text(
                                 text = errorMessage,
                                 style = MaterialTheme.typography.bodySmall.copy(
-                                    color = BaappErrorRed,
+                                    color = Color(FieldPalette.ALERT),
                                     fontWeight = FontWeight.Medium
                                 ),
                                 modifier = Modifier.padding(12.dp)
@@ -191,7 +187,7 @@ fun LoginScreen(
                                 Text(
                                     text = if (passwordVisible) "Ocultar" else "Ver",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = BaappPrimaryGreen
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
                         },
@@ -213,24 +209,23 @@ fun LoginScreen(
                             .height(56.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = BaappPrimaryGreen,
-                            disabledContainerColor = Color(0xFFA5D6A7)
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         )
                     ) {
                         if (isLoading) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(24.dp),
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onPrimary,
                                 strokeWidth = 2.5.dp
                             )
                             Spacer(modifier = Modifier.width(12.dp))
-                            Text("Validando credenciales...", color = Color.White)
+                            Text("Validando credenciales...")
                         } else {
                             Text(
                                 text = "Iniciar Sesión",
                                 style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
+                                    fontWeight = FontWeight.Bold
                                 )
                             )
                         }
@@ -244,7 +239,7 @@ fun LoginScreen(
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9))
+                colors = CardDefaults.cardColors(containerColor = Color(FieldPalette.SOFT_PASTURE))
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -252,7 +247,7 @@ fun LoginScreen(
                 ) {
                     Text(
                         text = "🔒 Sesión Cifrada Offline:\nUna vez autenticado por primera vez, podrás abrir la app y capturar en corrales sin conexión a internet.",
-                        style = MaterialTheme.typography.bodySmall.copy(color = Color(0xFF1B5E20)),
+                        style = MaterialTheme.typography.bodySmall.copy(color = Color(FieldPalette.PASTURE)),
                         lineHeight = 18.sp
                     )
                 }

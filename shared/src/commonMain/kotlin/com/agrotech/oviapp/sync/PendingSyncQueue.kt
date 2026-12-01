@@ -28,6 +28,7 @@ class PendingSyncQueue(
     private val nowMillis: () -> Long = ::currentTimeMillis,
     private val newMutationId: () -> String = { UuidV7.generate(nowMillis()) },
     private val currentAccountId: () -> String? = { null },
+    private val allowUnownedWrites: Boolean = false,
 ) {
     private val queries get() = database.oviAppDatabaseQueries
 
@@ -65,6 +66,9 @@ class PendingSyncQueue(
      */
     fun changedRows(): Long = queries.changedRows().executeAsOne()
 
+    private fun normalizeAccountId(accountId: String?): String? =
+        accountId?.trim()?.takeIf { it.isNotEmpty() }
+
     private fun enqueue(
         entityType: SyncEntityType,
         operation: SyncOperation,
@@ -72,6 +76,10 @@ class PendingSyncQueue(
         localPhotoPath: String?,
         accountId: String?,
     ): PendingMutation {
+        val owner = normalizeAccountId(accountId)
+        check(allowUnownedWrites || owner != null) {
+            "Se requiere una cuenta activa (accountId) para encolar mutaciones de sincronización."
+        }
         val mutation = PendingMutation(
             mutationId = newMutationId(),
             entityType = entityType,
@@ -87,7 +95,7 @@ class PendingSyncQueue(
             occurred_at = mutation.occurredAt,
             payload_json = mutation.payloadJson,
             local_photo_path = mutation.localPhotoPath,
-            account_id = accountId?.takeIf { it.isNotBlank() },
+            account_id = owner,
         )
         return mutation
     }
@@ -107,7 +115,7 @@ class PendingSyncQueue(
 
     /** Mutaciones PENDING de la cuenta activa; filas sin dueño o de otra cuenta nunca se suben. */
     fun pendingForAccount(accountId: String?): List<PendingMutation> {
-        val owner = accountId?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val owner = normalizeAccountId(accountId) ?: return emptyList()
         return queries.selectPendingSyncEventsByAccount(owner).executeAsList().map {
             PendingMutation(
                 mutationId = it.mutation_id,
@@ -123,7 +131,7 @@ class PendingSyncQueue(
     fun pendingCount(): Long = queries.countPendingSyncEvents().executeAsOne()
 
     fun pendingCountForAccount(accountId: String?): Long {
-        val owner = accountId?.takeIf { it.isNotBlank() } ?: return 0L
+        val owner = normalizeAccountId(accountId) ?: return 0L
         return queries.countPendingSyncEventsByAccount(owner).executeAsOne()
     }
 
@@ -135,8 +143,8 @@ class PendingSyncQueue(
      * Nunca se llama automáticamente en login.
      */
     fun claimUnownedPendingForAccount(accountId: String): Long {
-        val owner = accountId.trim()
-        require(owner.isNotEmpty()) { "accountId no puede estar vacío" }
+        val owner = normalizeAccountId(accountId)
+            ?: throw IllegalArgumentException("accountId no puede estar vacío")
         return database.transactionWithResult {
             queries.claimUnownedPendingSyncEvents(owner)
             changedRows()

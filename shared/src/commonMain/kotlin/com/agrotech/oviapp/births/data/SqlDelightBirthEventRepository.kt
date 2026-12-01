@@ -1,6 +1,10 @@
 package com.agrotech.oviapp.births.data
 
+import com.agrotech.oviapp.animals.data.loadParentsBySex
+import com.agrotech.oviapp.auth.domain.SessionAuthorizationGuard
+import com.agrotech.oviapp.auth.domain.SessionAuthorizationResult
 import com.agrotech.oviapp.auth.domain.SessionStorage
+import com.agrotech.oviapp.auth.domain.SessionWriteAction
 import com.agrotech.oviapp.births.domain.model.BirthEventDraft
 import com.agrotech.oviapp.births.domain.model.BirthSaveResult
 import com.agrotech.oviapp.births.domain.model.SavedBirthEvent
@@ -32,11 +36,15 @@ class SqlDelightBirthEventRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val clockMillis: () -> Long = ::currentEpochMillis,
     private val photoExistsCheck: (String) -> Boolean = LocalPhotoFileOps::exists,
-    private val sessionStorage: SessionStorage? = null,
+    private val sessionStorage: SessionStorage,
 ) : BirthEventRepository {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val syncQueue = PendingSyncQueue(database = database, nowMillis = clockMillis)
+    private val syncQueue = PendingSyncQueue(
+        database = database,
+        nowMillis = clockMillis,
+        currentAccountId = { SessionAuthorizationGuard.normalizeAccountId(sessionStorage.getSession()?.username) },
+    )
 
     private class SessionChangedDuringSaveException : Exception()
 
@@ -49,12 +57,23 @@ class SqlDelightBirthEventRepository(
         if (validationError != null) {
             return@withContext BirthSaveResult.ValidationError(validationError)
         }
-        val capturedAccountId = sessionStorage?.getSession()?.username?.takeIf { it.isNotBlank() }
-        if (sessionStorage != null && capturedAccountId == null) {
-            return@withContext BirthSaveResult.ValidationError(
-                "No hay una cuenta activa para registrar el parto."
+        val auth = when (
+            val guard = SessionAuthorizationGuard.authorizeWrite(
+                sessionStorage = sessionStorage,
+                targetRanchId = draft.ranchId,
+                action = SessionWriteAction.CAPTURE,
+                missingSessionMessage = "No hay una cuenta activa para registrar el parto.",
+                deniedPermissionMessage = "No tienes permiso para registrar partos.",
+                deniedRanchMessage = "El parto está fuera del rancho autorizado.",
             )
+        ) {
+            is SessionAuthorizationResult.Authorized -> guard
+            is SessionAuthorizationResult.DeniedPermission ->
+                return@withContext BirthSaveResult.ValidationError(guard.message)
+            is SessionAuthorizationResult.DeniedRanchScope ->
+                return@withContext BirthSaveResult.Error(guard.message)
         }
+        val capturedAccountId = auth.accountId
 
         val cleanPhotoPath = draft.localPhotoPath?.trim()
         if (cleanPhotoPath.isNullOrEmpty() || !photoExistsCheck(cleanPhotoPath)) {
@@ -188,7 +207,10 @@ class SqlDelightBirthEventRepository(
                     localPhotoPath = persistedPhotoPath,
                     accountId = capturedAccountId,
                 ) {
-                    if (sessionStorage != null && sessionStorage.getSession()?.username != capturedAccountId) {
+                    val live = sessionStorage.getSession()
+                    if (SessionAuthorizationGuard.normalizeAccountId(live?.username) != capturedAccountId ||
+                        live?.sessionId != auth.sessionId
+                    ) {
                         throw SessionChangedDuringSaveException()
                     }
                     for (lamb in preparedLambs) {
@@ -292,10 +314,10 @@ class SqlDelightBirthEventRepository(
         }
 
     override suspend fun getPotentialDams(ranchId: String): List<Pair<String, String>> =
-        loadParentsBySex(ranchId, Sex.FEMALE)
+        database.loadParentsBySex(ranchId, Sex.FEMALE, ioDispatcher) { it.id to it.folio_interno }
 
     override suspend fun getPotentialSires(ranchId: String): List<Pair<String, String>> =
-        loadParentsBySex(ranchId, Sex.MALE)
+        database.loadParentsBySex(ranchId, Sex.MALE, ioDispatcher) { it.id to it.folio_interno }
 
     override suspend fun getSavedBirthEvents(ranchId: String): List<SavedBirthEvent> =
         withContext(ioDispatcher) {
@@ -343,25 +365,6 @@ class SqlDelightBirthEventRepository(
                     offset += pageSize
                 }
                 result
-            }
-        }
-
-    private suspend fun loadParentsBySex(ranchId: String, sex: Sex): List<Pair<String, String>> =
-        withContext(ioDispatcher) {
-            database.transactionWithResult {
-                val pageSize = 200L
-                var offset = 0L
-                val all = mutableListOf<Pair<String, String>>()
-                while (true) {
-                    val batch = database.oviAppDatabaseQueries
-                        .selectAnimalsBySexPaged(ranchId, sex.name, pageSize, offset)
-                        .executeAsList()
-                        .map { it.id to it.folio_interno }
-                    all.addAll(batch)
-                    if (batch.size.toLong() < pageSize) break
-                    offset += pageSize
-                }
-                all
             }
         }
 

@@ -19,7 +19,7 @@ class LocalPhotoRetentionTest {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OviAppDatabase.Schema.create(driver)
         val database = OviAppDatabase(driver)
-        val syncQueue = PendingSyncQueue(database)
+        val syncQueue = PendingSyncQueue(database, currentAccountId = { "test-account" })
         val retention = LocalPhotoRetentionManager(database)
 
         val tempDir = Files.createTempDirectory("baapp_photo_test").toFile()
@@ -94,7 +94,7 @@ class LocalPhotoRetentionTest {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OviAppDatabase.Schema.create(driver)
         val database = OviAppDatabase(driver)
-        val syncQueue = PendingSyncQueue(database)
+        val syncQueue = PendingSyncQueue(database, currentAccountId = { "test-account" })
         val retention = LocalPhotoRetentionManager(database)
         val tempDir = Files.createTempDirectory("baapp_photo_sec_test").toFile()
         val outsideFile = Files.createTempFile("baapp_outside", ".txt").toFile()

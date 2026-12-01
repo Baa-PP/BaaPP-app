@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.agrotech.oviapp.android.ui.theme.FieldPalette
 import com.agrotech.oviapp.auth.domain.AuthSession
 import com.agrotech.oviapp.auth.domain.RanchPermission
 import com.agrotech.oviapp.auth.domain.UserRole
@@ -51,13 +52,6 @@ import com.agrotech.oviapp.births.domain.model.BirthImmutabilityPolicy
 import com.agrotech.oviapp.summary.RanchSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-
-private val BaappPrimaryGreen = Color(0xFF1B5E20)
-private val BaappBackground = Color(0xFFF7F9F7)
-private val BaappSoftGreen = Color(0xFFE8F5E9)
-private val BaappMutedGray = Color(0xFFECEFF1)
-private val BaappWarningBg = Color(0xFFFFF8E1)
-private val BaappWarningText = Color(0xFF8D6E00)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -72,6 +66,7 @@ fun HomeScreen(
     pendingSyncCount: Long = 0L,
     unownedPendingSyncCount: Long = 0L,
     isSyncing: Boolean = false,
+    isLoggingOut: Boolean = false,
     syncFeedback: String? = null,
     onSyncFeedbackShown: () -> Unit = {},
     onSyncNowClick: () -> Unit = {},
@@ -121,16 +116,18 @@ fun HomeScreen(
                         )
                         Text(
                             text = scopeSubtitle,
-                            style = MaterialTheme.typography.bodySmall.copy(color = BaappSoftGreen)
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f)
+                            )
                         )
                     }
                 },
                 actions = {
-                    TextButtonAction(text = "Salir", onClick = onLogoutClick)
+                    TextButtonAction(text = "Salir", enabled = !isLoggingOut, onClick = onLogoutClick)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = BaappPrimaryGreen,
-                    titleContentColor = Color.White
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimary
                 )
             )
         },
@@ -140,7 +137,7 @@ fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(BaappBackground)
+                .background(MaterialTheme.colorScheme.background)
                 .padding(innerPadding)
                 .padding(16.dp)
                 .verticalScroll(scrollState)
@@ -149,14 +146,14 @@ fun HomeScreen(
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = BaappSoftGreen)
+                colors = CardDefaults.cardColors(containerColor = Color(FieldPalette.SOFT_PASTURE))
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
                                 .size(12.dp)
-                                .background(Color(0xFF2E7D32), shape = RoundedCornerShape(6.dp))
+                                .background(Color(FieldPalette.PASTURE), shape = RoundedCornerShape(6.dp))
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
@@ -168,12 +165,12 @@ fun HomeScreen(
                                 },
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = BaappPrimaryGreen
+                                    color = Color(FieldPalette.PASTURE)
                                 )
                             )
                             Text(
                                 text = "Usuario: ${session.username} · Rol: $friendlyRole",
-                                style = MaterialTheme.typography.bodySmall.copy(color = Color(0xFF2E7D32))
+                                style = MaterialTheme.typography.bodySmall.copy(color = Color(FieldPalette.PASTURE))
                             )
                         }
                     }
@@ -184,7 +181,7 @@ fun HomeScreen(
                             text = "Permisos asignados:",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.SemiBold,
-                                color = BaappPrimaryGreen
+                                color = Color(FieldPalette.PASTURE)
                             )
                         )
                         Spacer(modifier = Modifier.height(6.dp))
@@ -208,18 +205,21 @@ fun HomeScreen(
                         },
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontWeight = FontWeight.SemiBold,
-                            color = BaappPrimaryGreen
+                            color = Color(FieldPalette.PASTURE)
                         )
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Button(
                         onClick = onSyncNowClick,
-                        enabled = !isSyncing,
+                        enabled = !isSyncing && !isLoggingOut,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 56.dp),
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = BaappPrimaryGreen)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(FieldPalette.PASTURE),
+                            contentColor = Color(FieldPalette.ON_PASTURE)
+                        )
                     ) {
                         Text(if (isSyncing) "Sincronizando..." else "Sincronizar ahora")
                     }
@@ -232,7 +232,7 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.height(6.dp))
                         OutlinedButton(
                             onClick = onClaimUnownedPendingClick,
-                            enabled = !isSyncing,
+                            enabled = !isSyncing && !isLoggingOut,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp),
@@ -284,6 +284,7 @@ fun HomeScreen(
                                             onOpenInventoryClick()
                                         }
                                     },
+                                    enabled = !isLoggingOut,
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 56.dp),
@@ -302,11 +303,15 @@ fun HomeScreen(
                                             onOpenRegisterAnimalClick()
                                         }
                                     },
+                                    enabled = !isLoggingOut,
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 56.dp),
                                     shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = BaappPrimaryGreen)
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    )
                                 ) {
                                     Text("Alta de Ejemplar")
                                 }
@@ -326,6 +331,7 @@ fun HomeScreen(
                                     onOpenInventoryClick()
                                 }
                             },
+                            enabled = !isLoggingOut,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp),
@@ -357,11 +363,15 @@ fun HomeScreen(
                                     onOpenBirthEventClick()
                                 }
                             },
+                            enabled = !isLoggingOut,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp),
                             shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = BaappPrimaryGreen)
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
                         ) {
                             Text("Registrar Parto (≤ 30 días)")
                         }
@@ -379,6 +389,7 @@ fun HomeScreen(
                                     onOpenSavedBirthsClick()
                                 }
                             },
+                            enabled = !isLoggingOut,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp),
@@ -392,6 +403,7 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
                             onClick = { showUpcomingNotice("Corrección auditada de parto disponible para Técnico") },
+                            enabled = !isLoggingOut,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp),
@@ -428,6 +440,7 @@ fun HomeScreen(
                         if (capabilities.canReadInventory) {
                             OutlinedButton(
                                 onClick = { showUpcomingNotice("Historial de pesajes disponible en APP-15") },
+                                enabled = !isLoggingOut,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 56.dp),
@@ -440,11 +453,15 @@ fun HomeScreen(
                         if (capabilities.canCapture) {
                             Button(
                                 onClick = { showUpcomingNotice("Captura de pesaje disponible en APP-15") },
+                                enabled = !isLoggingOut,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 56.dp),
                                 shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = BaappPrimaryGreen)
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                )
                             ) {
                                 Text("Capturar Pesaje")
                             }
@@ -463,6 +480,7 @@ fun HomeScreen(
                 ) {
                     OutlinedButton(
                         onClick = { showUpcomingNotice("Exportación de reportes disponible próximamente") },
+                        enabled = !isLoggingOut,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 56.dp),
@@ -477,28 +495,32 @@ fun HomeScreen(
 
             OutlinedButton(
                 onClick = onLogoutClick,
+                enabled = !isLoggingOut,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 56.dp),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Text("Cerrar Sesión Segura", color = Color(0xFFB71C1C))
+                Text(
+                    text = if (isLoggingOut) "Cerrando sesión..." else "Cerrar Sesión Segura",
+                    color = MaterialTheme.colorScheme.error
+                )
             }
         }
     }
 }
 
 @Composable
-private fun TextButtonAction(text: String, onClick: () -> Unit) {
-    TextButton(onClick = onClick) {
-        Text(text = text, color = Color.White, fontWeight = FontWeight.SemiBold)
+private fun TextButtonAction(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    TextButton(onClick = onClick, enabled = enabled) {
+        Text(text = text, color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
 private fun PermissionBadge(label: String, granted: Boolean) {
-    val bg = if (granted) Color.White else BaappMutedGray
-    val textColor = if (granted) BaappPrimaryGreen else Color.Gray
+    val bg = if (granted) Color(FieldPalette.PAPER) else Color(FieldPalette.NEUTRAL_CONTAINER)
+    val textColor = if (granted) Color(FieldPalette.PASTURE) else Color(FieldPalette.NEUTRAL_INK)
     val prefix = if (granted) "✓ " else "✕ "
     Text(
         text = "$prefix$label",
@@ -516,10 +538,10 @@ private fun PermissionBadge(label: String, granted: Boolean) {
 private fun RestrictedBanner(message: String) {
     Text(
         text = message,
-        style = MaterialTheme.typography.bodySmall.copy(color = Color(0xFF616161)),
+        style = MaterialTheme.typography.bodySmall.copy(color = Color(FieldPalette.NEUTRAL_INK)),
         modifier = Modifier
             .fillMaxWidth()
-            .background(BaappMutedGray, shape = RoundedCornerShape(8.dp))
+            .background(Color(FieldPalette.NEUTRAL_CONTAINER), shape = RoundedCornerShape(8.dp))
             .padding(10.dp)
     )
 }
@@ -528,10 +550,10 @@ private fun RestrictedBanner(message: String) {
 private fun InfoNoticeBanner(message: String) {
     Text(
         text = message,
-        style = MaterialTheme.typography.bodySmall.copy(color = BaappWarningText),
+        style = MaterialTheme.typography.bodySmall.copy(color = Color(FieldPalette.WARNING_INK)),
         modifier = Modifier
             .fillMaxWidth()
-            .background(BaappWarningBg, shape = RoundedCornerShape(8.dp))
+            .background(Color(FieldPalette.WARNING_CONTAINER), shape = RoundedCornerShape(8.dp))
             .padding(10.dp)
     )
 }
@@ -546,7 +568,7 @@ private fun ModuleCard(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
@@ -565,16 +587,16 @@ private fun ModuleCard(
                 )
                 Text(
                     text = badge,
-                    style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFF2E7D32)),
+                    style = MaterialTheme.typography.labelSmall.copy(color = Color(FieldPalette.PASTURE)),
                     modifier = Modifier
-                        .background(BaappSoftGreen, shape = RoundedCornerShape(4.dp))
+                        .background(Color(FieldPalette.SOFT_PASTURE), shape = RoundedCornerShape(4.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall.copy(color = Color.Gray)
+                style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
             )
             Spacer(modifier = Modifier.height(12.dp))
             content()

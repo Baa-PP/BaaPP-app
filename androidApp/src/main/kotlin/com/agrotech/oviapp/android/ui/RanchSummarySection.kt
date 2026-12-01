@@ -20,14 +20,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.agrotech.oviapp.android.ui.theme.FieldPalette
 import com.agrotech.oviapp.auth.domain.AuthSession
 import com.agrotech.oviapp.summary.RanchSummary
 import kotlinx.coroutines.CancellationException
-
-private val SummaryInk = Color(0xFF111111)
-private val SummaryPaper = Color(0xFFFFFFFF)
-private val SummaryAlertBg = Color(0xFFFFF8E1)
-private val SummaryAlertInk = Color(0xFF5D4300)
 
 /** Estado de las tarjetas del resumen (APP-25). */
 sealed interface RanchSummaryUi {
@@ -120,10 +116,12 @@ fun RanchSummarySection(state: RanchSummaryUi, modifier: Modifier = Modifier) {
 
 @Composable
 private fun SummaryCard(label: String, count: Long, detail: String? = null, highlight: Boolean = false) {
-    val ink = if (highlight) SummaryAlertInk else SummaryInk
+    val ink = if (highlight) Color(FieldPalette.WARNING_INK) else MaterialTheme.colorScheme.onSurface
     Card(
         shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = if (highlight) SummaryAlertBg else SummaryPaper),
+        colors = CardDefaults.cardColors(
+            containerColor = if (highlight) Color(FieldPalette.WARNING_CONTAINER) else MaterialTheme.colorScheme.surface
+        ),
         modifier = Modifier
             .widthIn(min = 150.dp)
             .heightIn(min = 56.dp)

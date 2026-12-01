@@ -67,12 +67,28 @@ class DeviceTokenLogoutRaceTest {
 
     private object OkApi : DeviceTokenApi {
         override suspend fun register(request: DeviceTokenRequest) = Unit
+
+        override suspend fun registerForAccount(
+            request: DeviceTokenRequest,
+            expectedAccountId: String,
+            isGenerationCurrent: suspend () -> Boolean,
+        ): String? = if (isGenerationCurrent()) expectedAccountId else null
     }
 
     private class CountingApi : DeviceTokenApi {
         var calls = 0
         override suspend fun register(request: DeviceTokenRequest) {
             calls++
+        }
+
+        override suspend fun registerForAccount(
+            request: DeviceTokenRequest,
+            expectedAccountId: String,
+            isGenerationCurrent: suspend () -> Boolean,
+        ): String? {
+            if (!isGenerationCurrent()) return null
+            register(request)
+            return expectedAccountId
         }
     }
 

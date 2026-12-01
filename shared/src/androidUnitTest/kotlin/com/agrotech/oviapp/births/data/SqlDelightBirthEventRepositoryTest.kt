@@ -1,6 +1,8 @@
 package com.agrotech.oviapp.births.data
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
+import com.agrotech.oviapp.auth.domain.AuthSession
+import com.agrotech.oviapp.auth.domain.SessionStorage
 import com.agrotech.oviapp.births.domain.model.BirthEventDraft
 import com.agrotech.oviapp.births.domain.model.BirthSaveResult
 import com.agrotech.oviapp.births.domain.model.LiveOffspringDraft
@@ -27,14 +29,44 @@ class SqlDelightBirthEventRepositoryTest {
     private lateinit var database: OviAppDatabase
     private lateinit var repository: SqlDelightBirthEventRepository
 
+    private lateinit var sessionStorage: InMemoryBirthSessionStorage
+
+    private class InMemoryBirthSessionStorage(
+        private var session: AuthSession? = AuthSession(
+            accessToken = "tok",
+            username = "vet-test",
+            role = "VET_TECHNICIAN",
+            ranchId = "ranch-default",
+            sessionId = "s-vet-test"
+        )
+    ) : SessionStorage {
+        override fun saveSession(session: AuthSession) { this.session = session }
+        override fun getSession(): AuthSession? = session
+        override fun clearSession() { session = null }
+        override fun hasSession(): Boolean = session != null
+        override fun updateSessionIfMatches(
+            expectedSessionId: String,
+            expectedRefreshToken: String?,
+            expectedAccessToken: String?,
+            transform: (AuthSession) -> AuthSession
+        ): Boolean = false
+        override fun clearSessionIfMatches(
+            expectedSessionId: String,
+            expectedRefreshToken: String?,
+            expectedAccessToken: String?
+        ): Boolean = false
+    }
+
     @BeforeTest
     fun setup() {
         driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OviAppDatabase.Schema.create(driver)
         database = OviAppDatabase(driver)
+        sessionStorage = InMemoryBirthSessionStorage()
         repository = SqlDelightBirthEventRepository(
             database = database,
-            photoExistsCheck = { true }
+            photoExistsCheck = { true },
+            sessionStorage = sessionStorage
         )
     }
 
@@ -193,7 +225,8 @@ class SqlDelightBirthEventRepositoryTest {
         // Missing/unreadable photo file rejected before writes
         val strictRepo = SqlDelightBirthEventRepository(
             database = database,
-            photoExistsCheck = { false }
+            photoExistsCheck = { false },
+            sessionStorage = sessionStorage
         )
         val missingFileRes = strictRepo.saveBirthEventOffline(
             day30Draft.copy(liveOffspring = listOf(LiveOffspringDraft("CRIA-MISS", Sex.FEMALE, "Blanco", "3.0"))),
@@ -303,6 +336,93 @@ class SqlDelightBirthEventRepositoryTest {
         val ok = assertIs<BirthSaveResult.Success>(repository.saveBirthEventOffline(commaWeight, "2026-11-22"))
         val savedWeight = database.oviAppDatabaseQueries.selectWeightsByAnimalPaged(ok.offspringIds[0], 5, 0).executeAsOne()
         assertEquals(3.45, savedWeight.weight_kg)
+    }
+
+    @Test
+    fun testBirthEventEnforcesRbacPermissionsAndRanchScope() = runTest {
+        val ranchA = "ranch-rbac-a"
+        val ranchB = "ranch-rbac-b"
+        val damA = insertAdult(ranchA, "H-RBAC-A", Sex.FEMALE)
+        val damB = insertAdult(ranchB, "H-RBAC-B", Sex.FEMALE)
+
+        val draftA = BirthEventDraft(
+            ranchId = ranchA,
+            damId = damA,
+            birthDateIso = "2026-11-20",
+            liveOffspring = listOf(LiveOffspringDraft("C-RBAC-1", Sex.FEMALE, "Blanco", "3.2")),
+            localPhotoPath = "/tmp/rbac.jpg"
+        )
+
+        // 1. Missing session rejected
+        val storage = InMemoryBirthSessionStorage(session = null)
+        val gatedRepo = SqlDelightBirthEventRepository(
+            database = database,
+            photoExistsCheck = { true },
+            sessionStorage = storage
+        )
+        assertIs<BirthSaveResult.ValidationError>(gatedRepo.saveBirthEventOffline(draftA, "2026-11-22"))
+
+        // 2. Read-only ASSOCIATION_SUPERUSER rejected
+        storage.saveSession(
+            AuthSession(
+                accessToken = "tok",
+                username = "auditor",
+                role = "ASSOCIATION_SUPERUSER",
+                ranchId = ranchA,
+                sessionId = "s-ro"
+            )
+        )
+        assertIs<BirthSaveResult.ValidationError>(gatedRepo.saveBirthEventOffline(draftA, "2026-11-22"))
+
+        // 3. WORKER_BRANCH without captura permission rejected
+        storage.saveSession(
+            AuthSession(
+                accessToken = "tok",
+                username = "worker-read",
+                role = "WORKER_BRANCH",
+                ranchId = ranchA,
+                permissions = mapOf("lectura" to true, "captura" to false),
+                sessionId = "s-w-ro"
+            )
+        )
+        assertIs<BirthSaveResult.ValidationError>(gatedRepo.saveBirthEventOffline(draftA, "2026-11-22"))
+
+        // 4. OWNER restricted to ranchA cannot write to ranchB
+        storage.saveSession(
+            AuthSession(
+                accessToken = "tok",
+                username = "owner-a",
+                role = "OWNER",
+                ranchId = ranchA,
+                sessionId = "s-own-a"
+            )
+        )
+        assertIs<BirthSaveResult.Error>(
+            gatedRepo.saveBirthEventOffline(
+                draftA.copy(
+                    ranchId = ranchB,
+                    damId = damB,
+                    liveOffspring = listOf(LiveOffspringDraft("C-RBAC-B", Sex.FEMALE, "Blanco", "3.2"))
+                ),
+                "2026-11-22"
+            )
+        )
+        assertTrue(database.oviAppDatabaseQueries.selectPendingSyncEvents().executeAsList().isEmpty())
+
+        // 5. WORKER_BRANCH with captura on matching ranch succeeds and binds account_id
+        storage.saveSession(
+            AuthSession(
+                accessToken = "tok",
+                username = "worker-cap",
+                role = "WORKER_BRANCH",
+                ranchId = ranchA,
+                permissions = mapOf("captura" to true),
+                sessionId = "s-w-cap"
+            )
+        )
+        assertIs<BirthSaveResult.Success>(gatedRepo.saveBirthEventOffline(draftA, "2026-11-22"))
+        val queued = database.oviAppDatabaseQueries.selectPendingSyncEvents().executeAsList().single()
+        assertEquals("worker-cap", queued.account_id)
     }
 
     private fun insertAdult(

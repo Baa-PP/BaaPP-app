@@ -20,7 +20,7 @@ class PendingSyncQueueTest {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OviAppDatabase.Schema.create(driver)
         database = OviAppDatabase(driver)
-        queue = PendingSyncQueue(database, nowMillis = { nowMillis })
+        queue = PendingSyncQueue(database, nowMillis = { nowMillis }, currentAccountId = { "test-account" })
     }
 
     @Test
@@ -57,7 +57,12 @@ class PendingSyncQueueTest {
     @Test
     fun aFailedEnqueueRollsBackTheLocalWrite() {
         val repeatedId = "0193f3a2-0000-7000-8000-000000000001"
-        val queueWithFixedId = PendingSyncQueue(database, nowMillis = { nowMillis }, newMutationId = { repeatedId })
+        val queueWithFixedId = PendingSyncQueue(
+            database,
+            nowMillis = { nowMillis },
+            newMutationId = { repeatedId },
+            currentAccountId = { "test-account" },
+        )
         queueWithFixedId.writeAndEnqueue(SyncEntityType.WEIGHT_MEASUREMENT, SyncOperation.CREATE, "{}") { insertWeight("w1") }
 
         assertFailsWith<Exception> {
@@ -90,7 +95,12 @@ class PendingSyncQueueTest {
     fun mutationsInTheSameMillisecondKeepTheirWriteOrder() {
         // Los ids van al revés del orden de escritura: antes el desempate por mutation_id los invertía.
         val ids = ArrayDeque(listOf("ffff-create", "0000-update"))
-        val sameClock = PendingSyncQueue(database, nowMillis = { nowMillis }, newMutationId = { ids.removeFirst() })
+        val sameClock = PendingSyncQueue(
+            database,
+            nowMillis = { nowMillis },
+            newMutationId = { ids.removeFirst() },
+            currentAccountId = { "test-account" },
+        )
 
         sameClock.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.CREATE, "{}") {}
         sameClock.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.UPDATE, "{}") {}
@@ -183,6 +193,40 @@ class PendingSyncQueueTest {
 
         assertTrue("idx_pending_sync_events_sequence" in plan, "Plan de consulta: $plan")
         driver.close()
+    }
+
+    @Test
+    fun rejectsUnownedWritesByDefaultAndRollsBackLocalChanges() {
+        val unconfiguredQueue = PendingSyncQueue(database, nowMillis = { nowMillis })
+
+        assertFailsWith<IllegalStateException> {
+            unconfiguredQueue.writeAndEnqueue(SyncEntityType.WEIGHT_MEASUREMENT, SyncOperation.CREATE, "{}") {
+                insertWeight("w-unowned")
+            }
+        }
+        assertFailsWith<IllegalStateException> {
+            unconfiguredQueue.writeAndEnqueueIfChanged(SyncEntityType.ANIMAL, SyncOperation.UPDATE, "{}") { 1L }
+        }
+        assertTrue(weightIds().isEmpty())
+        assertEquals(0L, unconfiguredQueue.pendingCount())
+    }
+
+    @Test
+    fun pendingForAccountAndCountNormalizePaddedAccountIds() {
+        val trimmedQueue = PendingSyncQueue(database, nowMillis = { nowMillis }, currentAccountId = { "alice" })
+        val paddedQueue = PendingSyncQueue(database, nowMillis = { nowMillis + 1 }, currentAccountId = { " alice " })
+        val otherQueue = PendingSyncQueue(database, nowMillis = { nowMillis + 2 }, currentAccountId = { "bob" })
+
+        val m1 = trimmedQueue.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.CREATE, "{}") {}
+        val m2 = paddedQueue.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.UPDATE, "{}") {}
+        otherQueue.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.CREATE, "{}") {}
+
+        assertEquals(listOf(m1.mutationId, m2.mutationId), queue.pendingForAccount(" alice ").map { it.mutationId })
+        assertEquals(listOf(m1.mutationId, m2.mutationId), queue.pendingForAccount("alice").map { it.mutationId })
+        assertEquals(2L, queue.pendingCountForAccount(" alice "))
+        assertEquals(2L, queue.pendingCountForAccount("alice"))
+        assertTrue(queue.pendingForAccount("   ").isEmpty())
+        assertEquals(0L, queue.pendingCountForAccount("   "))
     }
 
     private fun insertWeight(id: String) {

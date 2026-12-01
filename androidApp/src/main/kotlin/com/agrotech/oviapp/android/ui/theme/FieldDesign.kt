@@ -45,6 +45,16 @@ object FieldPalette {
     const val MALE = 0xFF0D47A1
     const val MALE_CONTAINER = 0xFFE3F2FD
 
+    /** Roles semánticos compartidos para estados, avisos y badges de corral. */
+    const val SOFT_PASTURE = 0xFFEDF7EE
+    const val ALERT_CONTAINER = 0xFFFFEBEE
+    const val WARNING_CONTAINER = 0xFFFFF8E1
+    const val WARNING_INK = 0xFF5D4300
+    const val NEUTRAL_CONTAINER = 0xFFECEFF1
+    const val NEUTRAL_INK = 0xFF37474F
+    const val PREGNANT_CONTAINER = 0xFFFFF3E0
+    const val PREGNANT_INK = 0xFF8C2500
+
     const val NIGHT_SURFACE = 0xFF121212
     const val NIGHT_INK = 0xFFFFFFFF
     const val NIGHT_PASTURE = 0xFFA5D6A7
@@ -68,6 +78,11 @@ object FieldPalette {
         "Alerta" to (ON_ALERT to ALERT),
         "Hembra" to (FEMALE to FEMALE_CONTAINER),
         "Macho" to (MALE to MALE_CONTAINER),
+        "Estado activo" to (PASTURE to SOFT_PASTURE),
+        "Alerta suave" to (ALERT to ALERT_CONTAINER),
+        "Aviso preventivo" to (WARNING_INK to WARNING_CONTAINER),
+        "Estado neutral" to (NEUTRAL_INK to NEUTRAL_CONTAINER),
+        "Estado gestante" to (PREGNANT_INK to PREGNANT_CONTAINER),
         "Texto nocturno" to (NIGHT_INK to NIGHT_SURFACE),
         "Botón principal nocturno" to (NIGHT_ON_PASTURE to NIGHT_PASTURE),
         "Secundario nocturno" to (NIGHT_ON_EARTH to NIGHT_EARTH),

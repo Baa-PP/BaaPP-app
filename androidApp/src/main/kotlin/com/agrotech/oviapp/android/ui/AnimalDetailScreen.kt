@@ -56,32 +56,26 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.agrotech.oviapp.android.photos.PendingPhotoManager
 import com.agrotech.oviapp.android.ui.theme.FieldPalette
+import com.agrotech.oviapp.android.ui.theme.SexIdentity
 import com.agrotech.oviapp.animals.domain.model.AnimalDetailWithGenealogy
 import com.agrotech.oviapp.animals.domain.model.OffspringSummary
 import com.agrotech.oviapp.animals.domain.repository.AnimalInventoryRepository
 import com.agrotech.oviapp.domain.model.Animal
 import com.agrotech.oviapp.domain.model.AnimalAgeCalculator
 import com.agrotech.oviapp.domain.model.AnimalStatus
-import com.agrotech.oviapp.domain.model.LifeStage
-import com.agrotech.oviapp.domain.model.ReproductiveStatus
 import com.agrotech.oviapp.domain.model.Sex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.time.LocalDate
 
-private val BaappPrimaryGreen = Color(FieldPalette.PASTURE)
-private val BaappSoftGreen = Color(0xFFE8F5E9)
-private val BaappFemalePink = Color(FieldPalette.FEMALE)
-private val BaappMaleBlue = Color(FieldPalette.MALE)
 private const val MAX_REMOTE_PHOTO_BYTES = 5 * 1024 * 1024
-private val OWNED_PHOTO_DIRS = listOf("pending_animal_photos", "pending_photos")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -120,7 +114,11 @@ fun AnimalDetailScreen(
             isLoadingPhoto = true
             try {
                 withContext(Dispatchers.IO) {
-                    readOwnedLocalPhotoBytes(context.filesDir, loadedLocalPhotoPath, MAX_REMOTE_PHOTO_BYTES)
+                    PendingPhotoManager.readOwnedLocalPhotoBytes(
+                        context.filesDir,
+                        loadedLocalPhotoPath,
+                        MAX_REMOTE_PHOTO_BYTES
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -198,8 +196,7 @@ fun AnimalDetailScreen(
                     val current = detail?.animal
                     Text(
                         text = if (current != null) {
-                            val sexTag = if (current.sex == Sex.MALE) "♂ Macho" else "♀ Hembra"
-                            "$sexTag · ${current.folioInterno}"
+                            "${current.sex.uiBadgeLabel()} · ${current.folioInterno}"
                         } else {
                             "Ficha del Ejemplar"
                         },
@@ -208,24 +205,21 @@ fun AnimalDetailScreen(
                 },
                 navigationIcon = {
                     TextButton(onClick = onBackClick) {
-                        Text("← Volver", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("← Volver", color = Color(FieldPalette.ON_PASTURE), fontWeight = FontWeight.SemiBold)
                     }
                 },
                 actions = {
                     val currentAnimal = detail?.animal
                     if (onEditAnimalClick != null && currentAnimal != null) {
                         TextButton(onClick = { onEditAnimalClick(currentAnimal.id) }) {
-                            Text("Editar", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            Text("Editar", color = Color(FieldPalette.ON_PASTURE), fontWeight = FontWeight.SemiBold)
                         }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = when (detail?.animal?.sex) {
-                        Sex.FEMALE -> BaappFemalePink
-                        Sex.MALE -> BaappMaleBlue
-                        null -> BaappPrimaryGreen
-                    },
-                    titleContentColor = Color.White
+                    containerColor = detail?.animal?.sex?.let { Color(SexIdentity.of(it).content) }
+                        ?: Color(FieldPalette.PASTURE),
+                    titleContentColor = Color(FieldPalette.ON_PASTURE)
                 )
             )
         },
@@ -338,7 +332,7 @@ fun AnimalDetailScreen(
 private fun AnimalSummaryCard(animal: Animal) {
     val isMale = animal.sex == Sex.MALE
     val sexLabel = if (isMale) "♂ MACHO (SEMENTAL)" else "♀ HEMBRA"
-    val sexHeaderBg = if (isMale) BaappMaleBlue else BaappFemalePink
+    val sexHeaderBg = Color(SexIdentity.of(animal.sex).content)
     val sexIcon = if (isMale) Icons.Filled.Face else Icons.Filled.Info
 
     val (statusText, statusBg, statusColor) = statusPresentation(animal.status, animal.sex)
@@ -439,7 +433,7 @@ private fun AnimalSummaryCard(animal: Animal) {
                     )
                 )
                 Text(
-                    text = "Etapa: ${lifeStageText(animal.lifeStage)} · Estado rep.: ${reproductiveText(animal.reproductiveStatus)}",
+                    text = "Etapa: ${animal.lifeStage.uiLabel()} · Estado rep.: ${animal.reproductiveStatus.uiLabel(animal.sex)}",
                     style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
                 )
                 if (!animal.siniigaChip.isNullOrBlank()) {
@@ -546,18 +540,6 @@ private fun isTrustedHttpsMediaUrl(urlString: String): Boolean {
     if (!uri.scheme.equals("https", ignoreCase = true)) return false
     val host = uri.host?.lowercase() ?: return false
     return host.endsWith(".amazonaws.com") || host.endsWith(".cloudfront.net")
-}
-
-private fun readOwnedLocalPhotoBytes(filesDir: File, path: String, maxBytes: Int): ByteArray? {
-    val target = runCatching { File(path).canonicalFile }.getOrNull() ?: return null
-    val allowed = OWNED_PHOTO_DIRS.any { dirName ->
-        val ownedDir = runCatching { File(filesDir, dirName).canonicalFile }.getOrNull()
-        ownedDir != null && target.parentFile == ownedDir
-    }
-    if (!allowed || !target.isFile) return null
-    val size = target.length()
-    if (size <= 0L || size > maxBytes.toLong()) return null
-    return target.readBytes()
 }
 
 private fun loadBoundedBitmapFromUrl(urlString: String, maxBytes: Int): Bitmap? {
@@ -766,31 +748,17 @@ private fun OffspringItemRow(
 private fun statusPresentation(status: AnimalStatus, sex: Sex): Triple<String, Color, Color> = when (status) {
     AnimalStatus.ACTIVE -> Triple(
         if (sex == Sex.MALE) "Activo" else "Activa",
-        BaappSoftGreen,
-        BaappPrimaryGreen
+        Color(FieldPalette.SOFT_PASTURE),
+        Color(FieldPalette.PASTURE)
     )
     AnimalStatus.DECEASED -> Triple(
         if (sex == Sex.MALE) "Fallecido" else "Fallecida",
-        Color(0xFFFFEBEE),
-        Color(0xFFB71C1C)
+        Color(FieldPalette.ALERT_CONTAINER),
+        Color(FieldPalette.ALERT)
     )
     AnimalStatus.SOLD -> Triple(
         if (sex == Sex.MALE) "Vendido" else "Vendida",
-        Color(0xFFFFF8E1),
-        Color(0xFF8D6E00)
+        Color(FieldPalette.WARNING_CONTAINER),
+        Color(FieldPalette.WARNING_INK)
     )
-}
-
-private fun lifeStageText(stage: LifeStage): String = when (stage) {
-    LifeStage.ADULT -> "Adulto"
-    LifeStage.LAMB_LACTATING -> "Cría Lactante"
-    LifeStage.LAMB_FATTENING -> "Cría Engorda"
-    LifeStage.EWE_REPLACEMENT -> "Recría / Reemplazo"
-}
-
-private fun reproductiveText(status: ReproductiveStatus): String = when (status) {
-    ReproductiveStatus.EMPTY -> "Vacía"
-    ReproductiveStatus.PREGNANT -> "Gestante"
-    ReproductiveStatus.LACTATING -> "Lactando"
-    ReproductiveStatus.STUD_RAM -> "Semental Activo"
 }

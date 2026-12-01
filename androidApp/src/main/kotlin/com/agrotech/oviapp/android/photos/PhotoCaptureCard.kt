@@ -57,12 +57,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.InputStream
-
-private val PhotoCardGreen = Color(FieldPalette.PASTURE)
-private val PhotoCardSoftGreen = Color(0xFFE8F5E9)
 
 /**
  * Reusable Android Camera + Gallery photo capture component (APP-14).
@@ -94,7 +89,7 @@ fun PhotoCaptureCard(
                 val stored = withContext(Dispatchers.IO) {
                     val stream = context.contentResolver.openInputStream(sourceUri)
                         ?: throw IllegalStateException("No se pudo leer la fotografía capturada.")
-                    val rawBytes = stream.use { readBoundedBytes(it, PhotoCompressionConfig.MAX_SOURCE_BYTES) }
+                    val rawBytes = stream.use { PendingPhotoManager.readBoundedBytes(it, PhotoCompressionConfig.MAX_SOURCE_BYTES) }
                     val compressed = LocalPhotoCompressor.compressToTarget(
                         inputBytes = rawBytes,
                         format = preferredFormat
@@ -225,7 +220,10 @@ fun PhotoCaptureCard(
                         .weight(1f)
                         .heightIn(min = FieldDimens.MIN_TOUCH_TARGET_DP.dp),
                     shape = RoundedCornerShape(8.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = PhotoCardGreen)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
                     Text("Tomar Foto")
                 }
@@ -268,13 +266,13 @@ fun PhotoCaptureCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(PhotoCardSoftGreen, RoundedCornerShape(8.dp))
+                        .background(Color(FieldPalette.SOFT_PASTURE), RoundedCornerShape(8.dp))
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     Text(
                         text = "Guardada localmente ($kbLabel) · Pendiente de subida a S3",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            color = PhotoCardGreen,
+                            color = Color(FieldPalette.PASTURE),
                             fontWeight = FontWeight.SemiBold
                         )
                     )
@@ -293,20 +291,4 @@ private fun createCameraTempFileUri(context: Context): Pair<File, Uri> {
         photoFile
     )
     return photoFile to uri
-}
-
-private fun readBoundedBytes(inputStream: InputStream, maxBytes: Int): ByteArray {
-    val buffer = ByteArray(8 * 1024)
-    val output = ByteArrayOutputStream()
-    var total = 0
-    while (true) {
-        val read = inputStream.read(buffer)
-        if (read == -1) break
-        total += read
-        if (total > maxBytes) {
-            throw IllegalStateException("La fotografía supera el límite de 15 MB.")
-        }
-        output.write(buffer, 0, read)
-    }
-    return output.toByteArray()
 }

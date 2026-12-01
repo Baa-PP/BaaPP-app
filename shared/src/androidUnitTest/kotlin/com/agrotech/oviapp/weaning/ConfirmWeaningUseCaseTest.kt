@@ -36,7 +36,12 @@ class ConfirmWeaningUseCaseTest {
         driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
         OviAppDatabase.Schema.create(driver)
         database = OviAppDatabase(driver)
-        queue = PendingSyncQueue(database, nowMillis = { 1_795_000_000_000 }, newMutationId = { "m${++nextId}" })
+        queue = PendingSyncQueue(
+            database,
+            nowMillis = { 1_795_000_000_000 },
+            newMutationId = { "m${++nextId}" },
+            currentAccountId = { "test-account" },
+        )
         useCase = ConfirmWeaningUseCase(database, queue, newId = { "w${++nextId}" }, now = { "2026-11-22T12:00:00Z" })
         insertAnimal("dam", sex = "FEMALE", birth = "2023-01-10", stage = "ADULT", reproductive = "LACTATING")
         insertAnimal("lamb", sex = "FEMALE", damId = "dam")
@@ -194,6 +199,15 @@ class ConfirmWeaningUseCaseTest {
 
         assertEquals("ACTIVE", animal("lamb").status)
         assertEquals("LAMB_LACTATING", animal("lamb").life_stage)
+        assertNothingChanged("lamb")
+    }
+
+    @Test
+    fun rejectsWeaningWhenQueueHasNoActiveAccountAndRollsBackEverything() {
+        val unownedUseCase = ConfirmWeaningUseCase(database, PendingSyncQueue(database))
+
+        assertFailsWith<IllegalStateException> { unownedUseCase.confirm("lamb", input(weight = "19.50")) }
+        assertEquals("ACTIVE", animal("lamb").status)
         assertNothingChanged("lamb")
     }
 
