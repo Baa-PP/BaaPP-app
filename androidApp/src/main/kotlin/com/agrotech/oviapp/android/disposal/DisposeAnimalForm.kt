@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.agrotech.oviapp.android.ui.uiLabel
 import com.agrotech.oviapp.disposal.DisposalError
@@ -59,6 +60,7 @@ fun DisposeAnimalForm(
     var stage by rememberSaveable(animalId) { mutableStateOf(currentLifeStage) }
     var invalidDate by rememberSaveable(animalId) { mutableStateOf(false) }
     var result by remember(animalId) { mutableStateOf<DisposalResult?>(null) }
+    var submitError by remember(animalId) { mutableStateOf<String?>(null) }
     var isSubmitting by remember(animalId) { mutableStateOf(false) }
     val errors = (result as? DisposalResult.Rejected)?.errors.orEmpty()
     val done = result == DisposalResult.Done
@@ -118,10 +120,15 @@ fun DisposeAnimalForm(
                 if (isSubmitting) return@Button
                 when (kind) {
                     DisposalKind.SALE -> {
+                        submitError = null
                         isSubmitting = true
                         scope.launch {
                             try {
                                 result = onSale()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                submitError = e.message ?: "No se pudo registrar la venta."
                             } finally {
                                 isSubmitting = false
                             }
@@ -131,10 +138,22 @@ fun DisposeAnimalForm(
                         val date = runCatching { LocalDate.parse(dateText.trim()) }.getOrNull()
                         invalidDate = date == null
                         if (date != null) {
+                            val submittedCause = cause
+                            cause = ""
+                            submitError = null
                             isSubmitting = true
                             scope.launch {
                                 try {
-                                    result = onDeath(MortalityInput(date, cause, stage))
+                                    val deathResult = onDeath(MortalityInput(date, submittedCause, stage))
+                                    result = deathResult
+                                    if (deathResult != DisposalResult.Done) {
+                                        cause = submittedCause
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    cause = submittedCause
+                                    submitError = e.message ?: "No se pudo registrar la muerte."
                                 } finally {
                                     isSubmitting = false
                                 }
@@ -148,6 +167,7 @@ fun DisposeAnimalForm(
         ) { Text(if (kind == DisposalKind.DEATH) "Registrar muerte" else "Registrar venta") }
 
         if (invalidDate) Text("Escribe la fecha como 2026-11-22.", color = MaterialTheme.colorScheme.error)
+        submitError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         errors.forEach { Text(it.message(), color = MaterialTheme.colorScheme.error) }
         when (result) {
             DisposalResult.Done -> Text("Baja registrada. Se enviará al servidor cuando haya señal.")

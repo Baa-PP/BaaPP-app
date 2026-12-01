@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.agrotech.oviapp.weights.AnimalForWeighing
 import com.agrotech.oviapp.weights.Decimals
@@ -56,6 +57,7 @@ fun WeightCaptureForm(
     }
     var result by remember(animal.id) { mutableStateOf<RecordWeightResult?>(null) }
     var invalidDate by rememberSaveable(animal.id) { mutableStateOf(false) }
+    var submitError by remember(animal.id) { mutableStateOf<String?>(null) }
     var isSubmitting by remember(animal.id) { mutableStateOf(false) }
     val showScrotal = WeightRules.scrotalCircumferenceAvailable(animal.sex)
     val errors = (result as? RecordWeightResult.Rejected)?.errors.orEmpty()
@@ -111,23 +113,33 @@ fun WeightCaptureForm(
                 val date = runCatching { LocalDate.parse(dateText.trim()) }.getOrNull()
                 invalidDate = date == null
                 if (date != null) {
+                    val submittedWeight = weight
+                    val submittedScrotal = scrotal
+                    weight = ""
+                    scrotal = ""
+                    submitError = null
                     isSubmitting = true
                     scope.launch {
                         try {
                             val saveResult = onSave(
                                 WeightInput(
                                     milestone = milestone,
-                                    weightKg = weight,
-                                    scrotalCircumferenceCm = scrotal.takeIf { showScrotal },
+                                    weightKg = submittedWeight,
+                                    scrotalCircumferenceCm = submittedScrotal.takeIf { showScrotal },
                                     date = date,
                                 ),
                             )
                             result = saveResult
-                            // Tras guardar se limpian las medidas: un segundo toque ya no duplica el mismo pesaje.
-                            if (saveResult is RecordWeightResult.Recorded) {
-                                weight = ""
-                                scrotal = ""
+                            if (saveResult !is RecordWeightResult.Recorded) {
+                                weight = submittedWeight
+                                scrotal = submittedScrotal
                             }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            weight = submittedWeight
+                            scrotal = submittedScrotal
+                            submitError = e.message ?: "No se pudo guardar el pesaje."
                         } finally {
                             isSubmitting = false
                         }
@@ -139,6 +151,7 @@ fun WeightCaptureForm(
         ) { Text("Guardar pesaje") }
 
         if (invalidDate) Text("Escribe la fecha como 2026-03-02.", color = MaterialTheme.colorScheme.error)
+        submitError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         errors.forEach { Text(it.message(), color = MaterialTheme.colorScheme.error) }
         (result as? RecordWeightResult.Recorded)?.let { recorded ->
             val entry = recorded.entry

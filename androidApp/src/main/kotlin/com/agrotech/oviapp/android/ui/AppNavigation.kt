@@ -2,6 +2,7 @@ package com.agrotech.oviapp.android.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -67,6 +68,7 @@ import com.agrotech.oviapp.weaning.WeaningList
 import com.agrotech.oviapp.weights.RecordWeightResult
 import com.agrotech.oviapp.weights.WeightHistory
 import com.agrotech.oviapp.weights.WeightInput
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -600,8 +602,21 @@ private fun PendingWeaningsRoute(
 ) {
     BackHandler(onBack = onBackClick)
     var list by remember(ranchId) { mutableStateOf<WeaningList?>(null) }
-    LaunchedEffect(ranchId, loadPendingWeanings) {
-        list = loadPendingWeanings?.invoke(ranchId) ?: WeaningList(emptyList(), emptyList())
+    var isLoading by remember(ranchId) { mutableStateOf(true) }
+    var errorMessage by remember(ranchId) { mutableStateOf<String?>(null) }
+    var retryTrigger by remember(ranchId) { mutableIntStateOf(0) }
+    LaunchedEffect(ranchId, loadPendingWeanings, retryTrigger) {
+        if (list == null) isLoading = true
+        errorMessage = null
+        try {
+            list = loadPendingWeanings?.invoke(ranchId) ?: WeaningList(emptyList(), emptyList())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            errorMessage = e.message ?: "No se pudieron cargar los destetes pendientes."
+        } finally {
+            isLoading = false
+        }
     }
     Scaffold(
         topBar = {
@@ -623,23 +638,50 @@ private fun PendingWeaningsRoute(
         },
     ) { innerPadding ->
         val loaded = list
-        if (loaded == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+        when {
+            isLoading && loaded == null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                }
             }
-        } else {
-            PendingWeaningsScreen(
-                list = loaded,
-                onOpenAnimal = onOpenAnimal,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-            )
+            errorMessage != null && loaded == null -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = errorMessage!!,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = { retryTrigger++ },
+                        modifier = Modifier.heightIn(min = 56.dp),
+                    ) {
+                        Text("Reintentar")
+                    }
+                }
+            }
+            loaded != null -> {
+                PendingWeaningsScreen(
+                    list = loaded,
+                    onOpenAnimal = onOpenAnimal,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                )
+            }
         }
     }
 }

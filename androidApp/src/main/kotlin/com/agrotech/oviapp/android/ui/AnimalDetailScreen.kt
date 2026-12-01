@@ -201,7 +201,9 @@ fun AnimalDetailScreen(
     }
 
     LaunchedEffect(animalId, ranchId, retryTrigger) {
-        isLoading = true
+        if (detail == null) {
+            isLoading = true
+        }
         errorMessage = null
         try {
             val loaded = inventoryRepository.getAnimalGenealogy(animalId, ranchId)
@@ -221,7 +223,9 @@ fun AnimalDetailScreen(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            errorMessage = e.message ?: "Error al cargar la ficha genealógica."
+            if (detail == null) {
+                errorMessage = e.message ?: "Error al cargar la ficha genealógica."
+            }
         } finally {
             isLoading = false
         }
@@ -276,13 +280,13 @@ fun AnimalDetailScreen(
                 .padding(innerPadding)
         ) {
             when {
-                isLoading -> {
+                isLoading && detail == null -> {
                     CircularProgressIndicator(
                         modifier = Modifier.align(Alignment.Center),
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-                errorMessage != null -> {
+                errorMessage != null && detail == null -> {
                     Column(
                         modifier = Modifier
                             .align(Alignment.Center)

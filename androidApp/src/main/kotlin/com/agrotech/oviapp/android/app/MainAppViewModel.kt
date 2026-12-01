@@ -357,37 +357,17 @@ class MainAppViewModel(
         animalId: String,
         ranchId: String,
         input: WeightInput,
-    ): RecordWeightResult {
-        val ready = state as? InitialState.Ready ?: return RecordWeightResult.AnimalNotFound
-        val guard = SessionAuthorizationGuard.authorizeWrite(
-            sessionStorage = appContainer.sessionStorage(),
-            targetRanchId = ranchId,
-            action = SessionWriteAction.CAPTURE,
-            missingSessionMessage = "No hay una cuenta activa para registrar pesajes.",
-            deniedPermissionMessage = "No tienes permiso para registrar pesajes.",
-            deniedRanchMessage = "El ejemplar está fuera del rancho autorizado.",
-        )
-        if (guard !is SessionAuthorizationResult.Authorized) {
-            syncFeedback = when (guard) {
-                is SessionAuthorizationResult.DeniedPermission -> guard.message
-                is SessionAuthorizationResult.DeniedRanchScope -> guard.message
-                is SessionAuthorizationResult.Authorized -> null
-            }
-            return RecordWeightResult.AnimalNotFound
-        }
-        val res = withContext(Dispatchers.IO) {
-            val row = appContainer.database().oviAppDatabaseQueries
-                .selectAnimalById(animalId)
-                .executeAsOneOrNull()
-            if (row?.ranch_id != ranchId) return@withContext RecordWeightResult.AnimalNotFound
-            ready.dependencies.recordWeight.record(animalId, input)
-        }
-        if (res is RecordWeightResult.Recorded) {
-            refreshPendingSyncCount()
-            OfflineSyncWorker.enqueueOnReconnect(getApplication())
-        }
-        return res
-    }
+    ): RecordWeightResult = executeAuthorizedAnimalWrite(
+        animalId = animalId,
+        ranchId = ranchId,
+        action = SessionWriteAction.CAPTURE,
+        missingSessionMessage = "No hay una cuenta activa para registrar pesajes.",
+        deniedPermissionMessage = "No tienes permiso para registrar pesajes.",
+        deniedRanchMessage = "El ejemplar está fuera del rancho autorizado.",
+        notFoundFallback = RecordWeightResult.AnimalNotFound,
+        isSuccess = { it is RecordWeightResult.Recorded },
+        write = { deps -> deps.recordWeight.record(animalId, input) },
+    )
 
     suspend fun loadPendingWeanings(ranchId: String): WeaningList {
         val ready = state as? InitialState.Ready ?: return WeaningList(emptyList(), emptyList())
@@ -411,37 +391,17 @@ class MainAppViewModel(
         animalId: String,
         ranchId: String,
         input: ConfirmWeaningInput,
-    ): ConfirmWeaningResult {
-        val ready = state as? InitialState.Ready ?: return ConfirmWeaningResult.AnimalNotFound
-        val guard = SessionAuthorizationGuard.authorizeWrite(
-            sessionStorage = appContainer.sessionStorage(),
-            targetRanchId = ranchId,
-            action = SessionWriteAction.CAPTURE,
-            missingSessionMessage = "No hay una cuenta activa para confirmar destetes.",
-            deniedPermissionMessage = "No tienes permiso para confirmar destetes.",
-            deniedRanchMessage = "El ejemplar está fuera del rancho autorizado.",
-        )
-        if (guard !is SessionAuthorizationResult.Authorized) {
-            syncFeedback = when (guard) {
-                is SessionAuthorizationResult.DeniedPermission -> guard.message
-                is SessionAuthorizationResult.DeniedRanchScope -> guard.message
-                is SessionAuthorizationResult.Authorized -> null
-            }
-            return ConfirmWeaningResult.AnimalNotFound
-        }
-        val res = withContext(Dispatchers.IO) {
-            val row = appContainer.database().oviAppDatabaseQueries
-                .selectAnimalById(animalId)
-                .executeAsOneOrNull()
-            if (row?.ranch_id != ranchId) return@withContext ConfirmWeaningResult.AnimalNotFound
-            ready.dependencies.confirmWeaning.confirm(animalId, input)
-        }
-        if (res is ConfirmWeaningResult.Confirmed) {
-            refreshPendingSyncCount()
-            OfflineSyncWorker.enqueueOnReconnect(getApplication())
-        }
-        return res
-    }
+    ): ConfirmWeaningResult = executeAuthorizedAnimalWrite(
+        animalId = animalId,
+        ranchId = ranchId,
+        action = SessionWriteAction.CAPTURE,
+        missingSessionMessage = "No hay una cuenta activa para confirmar destetes.",
+        deniedPermissionMessage = "No tienes permiso para confirmar destetes.",
+        deniedRanchMessage = "El ejemplar está fuera del rancho autorizado.",
+        notFoundFallback = ConfirmWeaningResult.AnimalNotFound,
+        isSuccess = { it is ConfirmWeaningResult.Confirmed },
+        write = { deps -> deps.confirmWeaning.confirm(animalId, input) },
+    )
 
     suspend fun recordDeath(
         animalId: String,
@@ -462,15 +422,37 @@ class MainAppViewModel(
         animalId: String,
         ranchId: String,
         action: (DisposeAnimalUseCase) -> DisposalResult,
-    ): DisposalResult {
-        val ready = state as? InitialState.Ready ?: return DisposalResult.AnimalNotFound
+    ): DisposalResult = executeAuthorizedAnimalWrite(
+        animalId = animalId,
+        ranchId = ranchId,
+        action = SessionWriteAction.EDIT_GENERAL,
+        missingSessionMessage = "No hay una cuenta activa para dar de baja ejemplares.",
+        deniedPermissionMessage = "No tienes permiso para dar de baja ejemplares.",
+        deniedRanchMessage = "El ejemplar está fuera del rancho autorizado.",
+        notFoundFallback = DisposalResult.AnimalNotFound,
+        isSuccess = { it == DisposalResult.Done },
+        write = { deps -> action(deps.disposeAnimal) },
+    )
+
+    private suspend fun <T> executeAuthorizedAnimalWrite(
+        animalId: String,
+        ranchId: String,
+        action: SessionWriteAction,
+        missingSessionMessage: String,
+        deniedPermissionMessage: String,
+        deniedRanchMessage: String,
+        notFoundFallback: T,
+        isSuccess: (T) -> Boolean,
+        write: (AppDependencies) -> T,
+    ): T {
+        val ready = state as? InitialState.Ready ?: return notFoundFallback
         val guard = SessionAuthorizationGuard.authorizeWrite(
             sessionStorage = appContainer.sessionStorage(),
             targetRanchId = ranchId,
-            action = SessionWriteAction.EDIT_GENERAL,
-            missingSessionMessage = "No hay una cuenta activa para dar de baja ejemplares.",
-            deniedPermissionMessage = "No tienes permiso para dar de baja ejemplares.",
-            deniedRanchMessage = "El ejemplar está fuera del rancho autorizado.",
+            action = action,
+            missingSessionMessage = missingSessionMessage,
+            deniedPermissionMessage = deniedPermissionMessage,
+            deniedRanchMessage = deniedRanchMessage,
         )
         if (guard !is SessionAuthorizationResult.Authorized) {
             syncFeedback = when (guard) {
@@ -478,20 +460,22 @@ class MainAppViewModel(
                 is SessionAuthorizationResult.DeniedRanchScope -> guard.message
                 is SessionAuthorizationResult.Authorized -> null
             }
-            return DisposalResult.AnimalNotFound
+            return notFoundFallback
         }
-        val res = withContext(Dispatchers.IO) {
-            val row = appContainer.database().oviAppDatabaseQueries
-                .selectAnimalById(animalId)
-                .executeAsOneOrNull()
-            if (row?.ranch_id != ranchId) return@withContext DisposalResult.AnimalNotFound
-            action(ready.dependencies.disposeAnimal)
+        return withContext(NonCancellable) {
+            val res = withContext(Dispatchers.IO) {
+                val row = appContainer.database().oviAppDatabaseQueries
+                    .selectAnimalById(animalId)
+                    .executeAsOneOrNull()
+                if (row?.ranch_id != ranchId) return@withContext notFoundFallback
+                write(ready.dependencies)
+            }
+            if (isSuccess(res)) {
+                refreshPendingSyncCount()
+                OfflineSyncWorker.enqueueOnReconnect(getApplication())
+            }
+            res
         }
-        if (res == DisposalResult.Done) {
-            refreshPendingSyncCount()
-            OfflineSyncWorker.enqueueOnReconnect(getApplication())
-        }
-        return res
     }
 
     fun retryInitialization() {
