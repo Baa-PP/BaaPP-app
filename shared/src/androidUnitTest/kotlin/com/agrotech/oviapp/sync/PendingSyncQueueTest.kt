@@ -2,6 +2,11 @@ package com.agrotech.oviapp.sync
 
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import com.agrotech.oviapp.db.OviAppDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -227,6 +232,35 @@ class PendingSyncQueueTest {
         assertEquals(2L, queue.pendingCountForAccount("alice"))
         assertTrue(queue.pendingForAccount("   ").isEmpty())
         assertEquals(0L, queue.pendingCountForAccount("   "))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun observePendingCountForAccountEmitsOnEnqueueAndSync() = runTest {
+        val aliceQueue = PendingSyncQueue(database, nowMillis = { nowMillis }, currentAccountId = { "alice" })
+        val bobQueue = PendingSyncQueue(database, nowMillis = { nowMillis + 1 }, currentAccountId = { "bob" })
+
+        val testDispatcher = UnconfinedTestDispatcher(testScheduler)
+        val observed = mutableListOf<Long>()
+        val collectorJob = backgroundScope.launch(testDispatcher) {
+            aliceQueue.observePendingCountForAccount(" alice ", dispatcher = Dispatchers.Unconfined)
+                .collect { observed += it }
+        }
+        assertEquals(listOf(0L), observed)
+
+        val m1 = aliceQueue.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.CREATE, "{}") {}
+        bobQueue.writeAndEnqueue(SyncEntityType.ANIMAL, SyncOperation.CREATE, "{}") {}
+        assertEquals(listOf(0L, 1L), observed)
+
+        val m2 = aliceQueue.writeAndEnqueue(SyncEntityType.WEIGHT_MEASUREMENT, SyncOperation.CREATE, "{}") {}
+        assertEquals(listOf(0L, 1L, 2L), observed)
+
+        aliceQueue.markSynced(listOf(m1.mutationId))
+        assertEquals(listOf(0L, 1L, 2L, 1L), observed)
+
+        aliceQueue.markSynced(listOf(m2.mutationId))
+        assertEquals(listOf(0L, 1L, 2L, 1L, 0L), observed)
+        collectorJob.cancel()
     }
 
     private fun insertWeight(id: String) {

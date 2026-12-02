@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -12,6 +13,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.agrotech.oviapp.android.notifications.DeviceTokenWorker
 import com.agrotech.oviapp.android.notifications.Notifications
+import com.agrotech.oviapp.android.sync.NetworkConnectivityMonitor
 import com.agrotech.oviapp.android.sync.OfflineSyncDependencies
 import com.agrotech.oviapp.android.sync.OfflineSyncWorker
 import com.agrotech.oviapp.animals.domain.model.AnimalFormState
@@ -30,8 +32,14 @@ import com.agrotech.oviapp.sync.SyncOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -55,13 +63,18 @@ class MainAppViewModel(
         private set
     var unownedPendingSyncCount by mutableLongStateOf(0L)
         private set
-    var isSyncing by mutableStateOf(false)
+    private var isManualSyncing by mutableStateOf(false)
+    private var isWorkerSyncing by mutableStateOf(false)
+    val isSyncing: Boolean
+        get() = isManualSyncing || isWorkerSyncing
+    var isOnline by mutableStateOf(NetworkConnectivityMonitor.currentIsOnline(application))
         private set
     var isLoggingOut by mutableStateOf(false)
         private set
     var syncFeedback by mutableStateOf<String?>(null)
         private set
     private var pendingCountRefreshGeneration = 0L
+    private var pendingCountObserverJob: Job? = null
 
     /**
      * Aviso de destete tocado (APP-17) que la navegación debe abrir cuando haya sesión. Se guarda también en
@@ -83,12 +96,22 @@ class MainAppViewModel(
     init {
         initialize()
         viewModelScope.launch {
+            NetworkConnectivityMonitor.observeIsOnline(getApplication()).collect { online ->
+                val wasOffline = !isOnline
+                isOnline = online
+                if (wasOffline && online && currentSession != null && pendingSyncCount > 0L) {
+                    OfflineSyncWorker.enqueueOnReconnect(getApplication())
+                }
+            }
+        }
+        viewModelScope.launch {
             var wasRunning = false
             WorkManager.getInstance(getApplication())
                 .getWorkInfosForUniqueWorkFlow(OfflineSyncWorker.UNIQUE_NAME)
                 .collect { infos ->
                     val states = infos.map { it.state }
                     val isRunning = WorkInfo.State.RUNNING in states
+                    isWorkerSyncing = isRunning
                     if (shouldRefreshPendingSyncCount(wasRunning = wasRunning, states = states)) {
                         refreshPendingSyncCount()
                     }
@@ -172,9 +195,9 @@ class MainAppViewModel(
     }
 
     fun syncNow() {
-        if (isSyncing) return
+        if (isManualSyncing) return
         val context = getApplication<Application>()
-        isSyncing = true
+        isManualSyncing = true
         viewModelScope.launch {
             try {
                 when (val outcome = OfflineSyncDependencies.syncNow(context)) {
@@ -208,7 +231,7 @@ class MainAppViewModel(
                 OfflineSyncWorker.enqueueOnReconnect(context)
                 syncFeedback = "No se pudo sincronizar ahora; se reintentará automáticamente."
             } finally {
-                isSyncing = false
+                isManualSyncing = false
             }
         }
     }
@@ -335,6 +358,8 @@ class MainAppViewModel(
     fun resetStorageAndRetry() {
         if (isBusy) return
         isBusy = true
+        pendingCountObserverJob?.cancel()
+        pendingCountObserverJob = null
         viewModelScope.launch {
             try {
                 val deleted = appContainer.resetEncryptedSessionStorage()
@@ -382,6 +407,7 @@ class MainAppViewModel(
             unownedPendingSyncCount = snapshot.unownedPendingSyncCount
             onSessionChanged(null, snapshot.session)
             state = InitialState.Ready(snapshot.dependencies)
+            startObservingPendingCounts()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -393,8 +419,41 @@ class MainAppViewModel(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun startObservingPendingCounts() {
+        pendingCountObserverJob?.cancel()
+        pendingCountObserverJob = viewModelScope.launch {
+            snapshotFlow { SessionAuthorizationGuard.normalizeAccountId(currentSession?.username) }
+                .distinctUntilChanged()
+                .flatMapLatest { expectedAccountId ->
+                    appContainer.observePendingSyncCounts(expectedAccountId)
+                        .retryWhen { cause, attempt ->
+                            if (cause is CancellationException) throw cause
+                            if (attempt < MAX_PENDING_OBSERVER_RETRIES) {
+                                delay(PENDING_OBSERVER_RETRY_BASE_MS * (1L shl attempt.toInt().coerceAtMost(4)))
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        .catch { e ->
+                            if (e is CancellationException) throw e
+                        }
+                }
+                .collect { (accountCount, unownedCount) ->
+                    if (!synchronized(lifecycleLock) { isCleared }) {
+                        // Invalidate any older in-flight refreshPendingSyncCount() so stale reads cannot overwrite this emission.
+                        pendingCountRefreshGeneration++
+                        pendingSyncCount = accountCount
+                        unownedPendingSyncCount = unownedCount
+                    }
+                }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        pendingCountObserverJob?.cancel()
         synchronized(lifecycleLock) {
             isCleared = true
         }
@@ -419,6 +478,8 @@ internal suspend fun performLogout(
 }
 
 private const val WEANING_ALERT_KEY = "pending_weaning_alert"
+private const val MAX_PENDING_OBSERVER_RETRIES = 5L
+private const val PENDING_OBSERVER_RETRY_BASE_MS = 250L
 
 sealed interface AnimalSaveUiState {
     data object Idle : AnimalSaveUiState

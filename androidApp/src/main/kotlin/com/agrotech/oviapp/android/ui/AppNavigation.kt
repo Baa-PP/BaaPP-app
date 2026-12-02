@@ -4,11 +4,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -75,32 +78,47 @@ internal fun MainApp(viewModel: MainAppViewModel) {
             }
         }
         is InitialState.Ready -> {
-            AppNavigation(
-                authRepository = state.dependencies.authRepository,
-                inventoryRepository = state.dependencies.inventoryRepository,
-                commandRepository = state.dependencies.commandRepository,
-                birthEventRepository = state.dependencies.birthEventRepository,
-                ranchSummary = state.dependencies.ranchSummary,
-                session = viewModel.currentSession,
-                onSessionChange = { viewModel.updateSession(it) },
-                animalSaveState = viewModel.animalSaveState,
-                onSaveAnimal = { draftKey, form -> viewModel.saveAnimal(draftKey, form) },
-                onResetAnimalSaveState = { viewModel.resetAnimalSaveState() },
-                birthSaveState = viewModel.birthSaveState,
-                onSaveBirthEvent = { key, draft, today -> viewModel.saveBirthEvent(key, draft, today) },
-                onResetBirthSaveState = { viewModel.resetBirthSaveState() },
-                weaningAlert = viewModel.pendingWeaningAlert,
-                onWeaningAlertHandled = { viewModel.weaningAlertHandled() },
-                pendingSyncCount = viewModel.pendingSyncCount,
-                unownedPendingSyncCount = viewModel.unownedPendingSyncCount,
-                isSyncing = viewModel.isSyncing,
-                syncFeedback = viewModel.syncFeedback,
-                onSyncFeedbackShown = { viewModel.clearSyncFeedback() },
-                onSyncNowClick = { viewModel.syncNow() },
-                onClaimUnownedPendingClick = { viewModel.claimUnownedPendingMutations() },
-                isLoggingOut = viewModel.isLoggingOut,
-                onLogoutClick = { viewModel.logout() }
-            )
+            Column(modifier = Modifier.fillMaxSize()) {
+                SyncStatusBanner(
+                    isOnline = viewModel.isOnline,
+                    pendingCount = if (viewModel.currentSession != null) viewModel.pendingSyncCount else 0L,
+                    isSyncing = viewModel.isSyncing,
+                    unownedPendingCount = viewModel.unownedPendingSyncCount,
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .consumeWindowInsets(WindowInsets.statusBars)
+                ) {
+                    AppNavigation(
+                        authRepository = state.dependencies.authRepository,
+                        inventoryRepository = state.dependencies.inventoryRepository,
+                        commandRepository = state.dependencies.commandRepository,
+                        birthEventRepository = state.dependencies.birthEventRepository,
+                        ranchSummary = state.dependencies.ranchSummary,
+                        session = viewModel.currentSession,
+                        onSessionChange = { viewModel.updateSession(it) },
+                        animalSaveState = viewModel.animalSaveState,
+                        onSaveAnimal = { draftKey, form -> viewModel.saveAnimal(draftKey, form) },
+                        onResetAnimalSaveState = { viewModel.resetAnimalSaveState() },
+                        birthSaveState = viewModel.birthSaveState,
+                        onSaveBirthEvent = { key, draft, today -> viewModel.saveBirthEvent(key, draft, today) },
+                        onResetBirthSaveState = { viewModel.resetBirthSaveState() },
+                        weaningAlert = viewModel.pendingWeaningAlert,
+                        onWeaningAlertHandled = { viewModel.weaningAlertHandled() },
+                        pendingSyncCount = viewModel.pendingSyncCount,
+                        unownedPendingSyncCount = viewModel.unownedPendingSyncCount,
+                        isSyncing = viewModel.isSyncing,
+                        syncFeedback = viewModel.syncFeedback,
+                        onSyncFeedbackShown = { viewModel.clearSyncFeedback() },
+                        onSyncNowClick = { viewModel.syncNow() },
+                        onClaimUnownedPendingClick = { viewModel.claimUnownedPendingMutations() },
+                        isLoggingOut = viewModel.isLoggingOut,
+                        onLogoutClick = { viewModel.logout() }
+                    )
+                }
+            }
         }
         is InitialState.Error -> {
             Box(
