@@ -40,12 +40,19 @@ fun resolveSyncStatusPresentation(
     isOnline: Boolean,
     pendingCount: Long,
     isSyncing: Boolean = false,
+    unownedPendingCount: Long = 0L,
 ): SyncStatusPresentation {
     val safePending = pendingCount.coerceAtLeast(0L)
+    val safeUnowned = unownedPendingCount.coerceAtLeast(0L)
     val savedCopy = if (safePending == 1L) {
         "1 cambio guardado en teléfono"
     } else {
         "$safePending cambios guardados en teléfono"
+    }
+    val unownedCopy = if (safeUnowned == 1L) {
+        "1 cambio sin cuenta por asignar"
+    } else {
+        "$safeUnowned cambios sin cuenta por asignar"
     }
     return when {
         isSyncing && isOnline -> SyncStatusPresentation(
@@ -56,20 +63,36 @@ fun resolveSyncStatusPresentation(
             },
             tone = SyncStatusTone.PENDING_OR_SYNCING,
         )
-        isOnline && safePending == 0L -> SyncStatusPresentation(
+        isOnline && safePending == 0L && safeUnowned == 0L -> SyncStatusPresentation(
             label = "En línea · Todo sincronizado",
             tone = SyncStatusTone.ONLINE_SYNCED,
         )
-        isOnline -> SyncStatusPresentation(
-            label = "En línea · $savedCopy",
+        isOnline && safePending == 0L -> SyncStatusPresentation(
+            label = "En línea · $unownedCopy",
             tone = SyncStatusTone.PENDING_OR_SYNCING,
         )
-        safePending == 0L -> SyncStatusPresentation(
+        isOnline -> SyncStatusPresentation(
+            label = if (safeUnowned > 0L) {
+                "En línea · $savedCopy (+$safeUnowned sin cuenta)"
+            } else {
+                "En línea · $savedCopy"
+            },
+            tone = SyncStatusTone.PENDING_OR_SYNCING,
+        )
+        safePending == 0L && safeUnowned == 0L -> SyncStatusPresentation(
             label = "Sin señal · Todo sincronizado",
             tone = SyncStatusTone.OFFLINE_IDLE,
         )
+        safePending == 0L -> SyncStatusPresentation(
+            label = "Sin señal · $unownedCopy",
+            tone = SyncStatusTone.OFFLINE_PENDING,
+        )
         else -> SyncStatusPresentation(
-            label = "Sin señal · $savedCopy",
+            label = if (safeUnowned > 0L) {
+                "Sin señal · $savedCopy (+$safeUnowned sin cuenta)"
+            } else {
+                "Sin señal · $savedCopy"
+            },
             tone = SyncStatusTone.OFFLINE_PENDING,
         )
     }
@@ -83,12 +106,14 @@ fun SyncStatusBanner(
     isOnline: Boolean,
     pendingCount: Long,
     isSyncing: Boolean = false,
+    unownedPendingCount: Long = 0L,
     modifier: Modifier = Modifier,
 ) {
     val presentation = resolveSyncStatusPresentation(
         isOnline = isOnline,
         pendingCount = pendingCount,
         isSyncing = isSyncing,
+        unownedPendingCount = unownedPendingCount,
     )
     val (containerHex, inkHex) = when (presentation.tone) {
         SyncStatusTone.ONLINE_SYNCED -> FieldPalette.SOFT_PASTURE to FieldPalette.PASTURE

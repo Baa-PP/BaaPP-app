@@ -80,6 +80,7 @@ internal fun MainApp(viewModel: MainAppViewModel) {
                     isOnline = viewModel.isOnline,
                     pendingCount = if (viewModel.currentSession != null) viewModel.pendingSyncCount else 0L,
                     isSyncing = viewModel.isSyncing,
+                    unownedPendingCount = viewModel.unownedPendingSyncCount,
                 )
                 Box(
                     modifier = Modifier

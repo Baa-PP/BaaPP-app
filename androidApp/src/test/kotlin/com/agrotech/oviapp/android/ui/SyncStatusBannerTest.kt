@@ -48,4 +48,31 @@ class SyncStatusBannerTest {
         assertEquals("Sin señal · Todo sincronizado", state.label)
         assertEquals(SyncStatusTone.OFFLINE_IDLE, state.tone)
     }
+
+    @Test
+    fun showsUnownedPendingRecoveryStatusWhenUnownedCountIsNonZero() {
+        val onlineUnowned = resolveSyncStatusPresentation(
+            isOnline = true,
+            pendingCount = 0L,
+            unownedPendingCount = 1L,
+        )
+        assertEquals("En línea · 1 cambio sin cuenta por asignar", onlineUnowned.label)
+        assertEquals(SyncStatusTone.PENDING_OR_SYNCING, onlineUnowned.tone)
+
+        val offlineUnowned = resolveSyncStatusPresentation(
+            isOnline = false,
+            pendingCount = 0L,
+            unownedPendingCount = 2L,
+        )
+        assertEquals("Sin señal · 2 cambios sin cuenta por asignar", offlineUnowned.label)
+        assertEquals(SyncStatusTone.OFFLINE_PENDING, offlineUnowned.tone)
+
+        val bothCounts = resolveSyncStatusPresentation(
+            isOnline = false,
+            pendingCount = 3L,
+            unownedPendingCount = 2L,
+        )
+        assertEquals("Sin señal · 3 cambios guardados en teléfono (+2 sin cuenta)", bothCounts.label)
+        assertEquals(SyncStatusTone.OFFLINE_PENDING, bothCounts.tone)
+    }
 }

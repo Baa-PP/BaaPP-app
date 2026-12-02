@@ -6,6 +6,7 @@ import com.agrotech.oviapp.db.OviAppDatabase
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 
 enum class SyncEntityType { ANIMAL, BIRTH_EVENT, WEIGHT_MEASUREMENT, WEANING }
@@ -156,6 +157,7 @@ class PendingSyncQueue(
         return queries.countPendingSyncEventsByAccount(owner)
             .asFlow()
             .mapToOne(dispatcher)
+            .distinctUntilChanged()
     }
 
     fun observeUnownedPendingCount(
@@ -164,6 +166,7 @@ class PendingSyncQueue(
         queries.countUnownedPendingSyncEvents()
             .asFlow()
             .mapToOne(dispatcher)
+            .distinctUntilChanged()
 
     /**
      * Acción explícita de recuperación para capturas previas a la migración (account_id NULL).

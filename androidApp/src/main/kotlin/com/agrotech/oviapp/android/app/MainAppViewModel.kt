@@ -428,6 +428,8 @@ class MainAppViewModel(
                 }
                 .collect { (accountCount, unownedCount) ->
                     if (!synchronized(lifecycleLock) { isCleared }) {
+                        // Invalidate any older in-flight refreshPendingSyncCount() so stale reads cannot overwrite this emission.
+                        pendingCountRefreshGeneration++
                         pendingSyncCount = accountCount
                         unownedPendingSyncCount = unownedCount
                     }

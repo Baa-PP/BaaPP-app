@@ -70,5 +70,7 @@ object NetworkConnectivityMonitor {
         }.getOrDefault(false)
 
     internal fun isNetworkOnline(capabilities: NetworkCapabilities?): Boolean =
-        capabilities != null && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        capabilities != null &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
 }
