@@ -32,13 +32,6 @@ object NetworkConnectivityMonitor {
         trySend(currentIsOnline(cm))
 
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                val online = runCatching {
-                    isNetworkOnline(cm.getNetworkCapabilities(network)) || currentIsOnline(cm)
-                }.getOrDefault(false)
-                trySend(online)
-            }
-
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                 trySend(isNetworkOnline(networkCapabilities))
             }
