@@ -35,9 +35,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -61,8 +63,10 @@ class MainAppViewModel(
         private set
     var unownedPendingSyncCount by mutableLongStateOf(0L)
         private set
-    var isSyncing by mutableStateOf(false)
-        private set
+    private var isManualSyncing by mutableStateOf(false)
+    private var isWorkerSyncing by mutableStateOf(false)
+    val isSyncing: Boolean
+        get() = isManualSyncing || isWorkerSyncing
     var isOnline by mutableStateOf(NetworkConnectivityMonitor.currentIsOnline(application))
         private set
     var isLoggingOut by mutableStateOf(false)
@@ -107,6 +111,7 @@ class MainAppViewModel(
                 .collect { infos ->
                     val states = infos.map { it.state }
                     val isRunning = WorkInfo.State.RUNNING in states
+                    isWorkerSyncing = isRunning
                     if (shouldRefreshPendingSyncCount(wasRunning = wasRunning, states = states)) {
                         refreshPendingSyncCount()
                     }
@@ -190,9 +195,9 @@ class MainAppViewModel(
     }
 
     fun syncNow() {
-        if (isSyncing) return
+        if (isManualSyncing) return
         val context = getApplication<Application>()
-        isSyncing = true
+        isManualSyncing = true
         viewModelScope.launch {
             try {
                 when (val outcome = OfflineSyncDependencies.syncNow(context)) {
@@ -226,7 +231,7 @@ class MainAppViewModel(
                 OfflineSyncWorker.enqueueOnReconnect(context)
                 syncFeedback = "No se pudo sincronizar ahora; se reintentará automáticamente."
             } finally {
-                isSyncing = false
+                isManualSyncing = false
             }
         }
     }
@@ -422,6 +427,15 @@ class MainAppViewModel(
                 .distinctUntilChanged()
                 .flatMapLatest { expectedAccountId ->
                     appContainer.observePendingSyncCounts(expectedAccountId)
+                        .retryWhen { cause, attempt ->
+                            if (cause is CancellationException) throw cause
+                            if (attempt < MAX_PENDING_OBSERVER_RETRIES) {
+                                delay(PENDING_OBSERVER_RETRY_BASE_MS * (1L shl attempt.toInt().coerceAtMost(4)))
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         .catch { e ->
                             if (e is CancellationException) throw e
                         }
@@ -464,6 +478,8 @@ internal suspend fun performLogout(
 }
 
 private const val WEANING_ALERT_KEY = "pending_weaning_alert"
+private const val MAX_PENDING_OBSERVER_RETRIES = 5L
+private const val PENDING_OBSERVER_RETRY_BASE_MS = 250L
 
 sealed interface AnimalSaveUiState {
     data object Idle : AnimalSaveUiState

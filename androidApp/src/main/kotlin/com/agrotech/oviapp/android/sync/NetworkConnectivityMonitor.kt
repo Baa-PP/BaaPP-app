@@ -44,7 +44,7 @@ object NetworkConnectivityMonitor {
             }
 
             override fun onLost(network: Network) {
-                trySend(currentIsOnline(cm))
+                trySend(false)
             }
 
             override fun onUnavailable() {
